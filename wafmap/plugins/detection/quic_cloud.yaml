@@ -1,0 +1,5 @@
+name: "QUIC.cloud"
+# x-qc-pop: present when served through a QUIC.cloud PoP (docs.quic.cloud/faq).
+type: "cdn"
+patterns:
+  - header: "x-qc-pop"

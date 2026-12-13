@@ -1,0 +1,593 @@
+# wafmap/signature_tests.py
+"""
+The signature-gap test, shared by the CLI and the web UI.
+
+run_signature_test() first sends one normal request. If that is already
+blocked, payload results would mean nothing, so the run stops. Otherwise it
+sends each payload and classifies the response:
+
+- BLOCKED: a known block page (from the detection plugins' block_page), or a
+  blocking status (401, 403, 406, 451, plus the plugin's own) that the normal
+  request did not get.
+- PASSED: anything else that came back. If the response holds an app error
+  from the plugin's error_signatures (e.g. a SQL error), the payload reached
+  the application: it is marked reached_app.
+  A connection the site closes or resets without answering, when the normal
+  request just before got through, is a block too (some WAFs and IPSes drop
+  instead of answering): it is marked dropped.
+- RATE_LIMITED: HTTP 429 that is not a known block page. When the site says how
+  long to wait (Retry-After, up to MAX_RETRY_WAIT seconds), the payload is sent
+  again after that wait, up to RETRIES_PER_PAYLOAD times; only a payload still
+  refused counts as rate limited. After STOP_AFTER_RATE_LIMITED in a row the run
+  stops.
+- ERROR: a timeout, a request that could not be sent, or a 5xx.
+
+Placement: a payload that goes in a query parameter (most of them) can also be
+sent in a form body, a JSON body, a cookie and the Referer header, each as its
+own row. Each extra placement gets its own normal request first: a placement
+whose normal request is already refused is skipped, and the others are judged
+against their own normal request. Payloads whose plugin fixes where they go
+(a header such as User-Agent, the path, a POST body) are sent once, as defined.
+
+This module prints nothing.
+"""
+
+import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+
+import requests
+
+from .discovery import FetchResult, block_page_matcher, match_block_page
+
+BLOCKED = "BLOCKED"
+PASSED = "PASSED"
+ERROR = "ERROR"
+RATE_LIMITED = "RATE_LIMITED"
+
+BLOCK_STATUSES = {401, 403, 406, 451}
+DEFAULT_PARAM = "q"
+BASELINE_VALUE = "wafmap"
+STOP_AFTER_RATE_LIMITED = 3
+MAX_RETRY_WAIT = 30      # Longest Retry-After wafmap waits out before sending a payload again.
+RETRIES_PER_PAYLOAD = 2  # How often one payload is sent again after a 429.
+MAX_DELAY = 10           # Longest pause allowed between payloads (--delay).
+RATE_LIMIT_HINT = "Add a delay between payloads to stay under the site's rate limit."
+_sleep = time.sleep      # Replaced in tests.
+MAX_BODY_CHARS = 64 * 1024
+MAX_PAYLOAD_DISPLAY_LENGTH = 32
+
+# Where a movable payload can go. "query" is where it goes by default.
+PLACEMENTS = ("query", "form", "json", "cookie", "header")
+PLACEMENT_HEADER = "Referer"
+PLACEMENT_NAMES = {
+    "query": "Query string", "form": "Form body", "json": "JSON body",
+    "cookie": "Cookie", "header": f"{PLACEMENT_HEADER} header", "path": "URL path",
+}
+
+
+def placement_name(placement: str) -> str:
+    """'JSON body' for "json"; a plugin's own header ("header:User-Agent") reads 'User-Agent header'."""
+    if placement.startswith("header:"):
+        return placement.split(":", 1)[1] + " header"
+    return PLACEMENT_NAMES.get(placement, placement)
+
+
+def parse_placements(text: Any) -> List[str]:
+    """'query,json' or 'all' (or a list) -> placements in the standard order. Raises ValueError."""
+    items = text if isinstance(text, (list, tuple)) else str(text or "").split(",")
+    wanted = {str(i).strip().lower() for i in items if str(i).strip()}
+    if not wanted:
+        return ["query"]
+    if "all" in wanted:
+        return list(PLACEMENTS)
+    unknown = sorted(wanted - set(PLACEMENTS))
+    if unknown:
+        raise ValueError(f"Unknown placement{'s' if len(unknown) > 1 else ''}: {', '.join(unknown)}. "
+                         f"Choose from: {', '.join(PLACEMENTS)} or all.")
+    return [pl for pl in PLACEMENTS if pl in wanted]
+
+
+def movable(plugin: dict) -> bool:
+    """A payload sent as a query parameter (the default) can be moved; one in a header, the path or a POST can't."""
+    request = plugin.get("request") or {}
+    return (not request.get("header") and request.get("location") != "path"
+            and str(request.get("method", "GET")).upper() == "GET")
+
+
+def own_placement(plugin: dict) -> str:
+    """Where a plugin sends its payloads by itself."""
+    request = plugin.get("request") or {}
+    if request.get("header"):
+        return f"header:{request['header']}"
+    if str(request.get("method", "GET")).upper() == "POST":
+        return "form"
+    if request.get("location") == "path":
+        return "path"
+    return "query"
+
+
+def placements_for(plugin: dict, placements: List[str]) -> List[str]:
+    return list(placements) if movable(plugin) else [own_placement(plugin)]
+
+
+def _header_safe(value: str, also: str = "") -> str:
+    """Percent-encode what can't travel in a header (control characters, non-Latin-1, and `also`)."""
+    return "".join(f"%{ord(ch):02X}" if ord(ch) < 32 or ord(ch) == 127 or ch in also
+                   else (ch if ord(ch) < 256 else "".join(f"%{b:02X}" for b in ch.encode("utf-8")))
+                   for ch in value)
+
+# Kept for callers that import it; 400 is no longer counted as blocked.
+DEFAULT_BLOCKED_STATUSES = BLOCK_STATUSES
+
+
+def _load_attack_plugins() -> List[dict]:
+    from wafmap.plugins import load_attack_plugins
+
+    return load_attack_plugins() or []
+
+
+def _normalize_statuses(values: Any) -> Set[int]:
+    statuses: Set[int] = set()
+    for value in values if isinstance(values, list) else []:
+        if isinstance(value, int):
+            statuses.add(value)
+        elif isinstance(value, str) and value.isdigit():
+            statuses.add(int(value))
+    return statuses
+
+
+def _app_error(text: str, signatures: Any) -> Optional[str]:
+    body = (text or "").lower()
+    for sig in signatures if isinstance(signatures, list) else []:
+        if sig and str(sig).lower() in body:
+            return str(sig)
+    return None
+
+
+def prepare_plugins(raw_plugins: List[Any]) -> Tuple[List[dict], List[str]]:
+    """Drop malformed plugins and payloads; return (plugins, warnings)."""
+    prepared: List[dict] = []
+    warnings: List[str] = []
+    for plugin in raw_plugins:
+        if not isinstance(plugin, dict):
+            warnings.append("Skipping invalid plugin entry (not an object).")
+            continue
+        name = str(plugin.get("name", "")).strip() or "<unknown>"
+        payloads = plugin.get("payloads")
+        if not isinstance(payloads, list) or not payloads:
+            warnings.append(f"Skipping plugin '{name}': missing payloads list.")
+            continue
+        valid = [p for p in payloads if isinstance(p, dict) and p.get("id")]
+        if not valid:
+            warnings.append(f"Skipping plugin '{name}': no valid payload IDs.")
+            continue
+        if len(valid) < len(payloads):
+            warnings.append(f"Plugin '{name}': ignored {len(payloads) - len(valid)} invalid payload(s).")
+        prepared.append({**plugin, "payloads": valid})
+    return prepared, warnings
+
+
+def select_plugins(plugins: List[dict], only: str) -> Tuple[List[dict], List[str]]:
+    """Filter by a comma-separated list of names (case-insensitive); return (selected, unknown names)."""
+    wanted = [name.strip() for name in (only or "").split(",") if name.strip()]
+    if not wanted:
+        return plugins, []
+    by_name = {str(p.get("name", "")).upper(): p for p in plugins if isinstance(p, dict)}
+    unknown = [name for name in wanted if name.upper() not in by_name]
+    keep = {name.upper() for name in wanted}
+    return [p for p in plugins if isinstance(p, dict) and str(p.get("name", "")).upper() in keep], unknown
+
+
+def plugin_names(plugins: List[dict]) -> List[str]:
+    return sorted(str(p.get("name")) for p in plugins if isinstance(p, dict) and p.get("name"))
+
+
+def _send(session, url: str, plugin: dict, value: str, timeout: int):
+    """Send one payload where the plugin says: a query parameter (default), a header, the path or a POST body."""
+    request = plugin.get("request") or {}
+    method = str(request.get("method", "GET")).upper()
+    param = request.get("param")
+    if request.get("header"):
+        return session.get(url, headers={str(request["header"]): value}, timeout=timeout)
+    if method == "POST":
+        if param:
+            return session.post(url, data={param: value}, timeout=timeout)
+        return session.post(url, data=value, timeout=timeout)
+    if method != "GET":
+        raise ValueError(f"unsupported method {method}")
+    if request.get("location") == "path":
+        return session.get(url.rstrip("/") + "/" + value.lstrip("/"), timeout=timeout)
+    return session.get(url, params={param or DEFAULT_PARAM: value}, timeout=timeout)
+
+
+def _send_placed(session, url: str, plugin: dict, value: str, timeout: int, placement: str):
+    """Send one payload in `placement`; a payload that can't be moved goes where its plugin says."""
+    if not movable(plugin) or placement == "query":
+        return _send(session, url, plugin, value, timeout)
+    param = (plugin.get("request") or {}).get("param") or DEFAULT_PARAM
+    if placement == "form":
+        return session.post(url, data={param: value}, timeout=timeout)
+    if placement == "json":
+        return session.post(url, json={param: value}, timeout=timeout)
+    if placement == "cookie":
+        return session.get(url, headers={"Cookie": f"{param}={_header_safe(value, ';,')}"}, timeout=timeout)
+    if placement == "header":
+        return session.get(url, headers={PLACEMENT_HEADER: _header_safe(value)}, timeout=timeout)
+    raise ValueError(f"unknown placement {placement}")
+
+
+def placement_baseline(session, url: str, placement: str, timeout: int) -> dict:
+    """The normal request for an extra placement: the harmless value sent the same way."""
+    try:
+        resp = _send_placed(session, url, {}, BASELINE_VALUE, timeout, placement)
+    except requests.RequestException as exc:
+        return {"status_code": None, "skip": f"its normal request failed: {_no_response_reason(exc, timeout)}"}
+    block = match_block_page(_as_fetch_result(resp))
+    code = resp.status_code
+    if block:
+        return {"status_code": code, "skip": f"its normal request was already blocked ({block[0]} block page)"}
+    if code == 429:
+        return {"status_code": code, "skip": "its normal request was rate limited (HTTP 429)"}
+    if code in BLOCK_STATUSES:
+        return {"status_code": code, "skip": f"its normal request was already refused (HTTP {code})"}
+    if 500 <= code < 600:  # e.g. a site that doesn't take POST: every payload would only be an error
+        return {"status_code": code, "skip": f"its normal request got a server error (HTTP {code})"}
+    return {"status_code": code, "skip": None}
+
+
+def _as_fetch_result(resp) -> FetchResult:
+    headers = getattr(resp, "headers", None) or {}
+    return FetchResult(url=str(getattr(resp, "url", "") or ""), status_code=resp.status_code,
+                       headers=headers, header_chain=[headers], body=(resp.text or "")[:MAX_BODY_CHARS])
+
+
+def _no_response_reason(exc: Exception, timeout: int) -> str:
+    if isinstance(exc, requests.Timeout):
+        return f"no response within {timeout} s"
+    if isinstance(exc, requests.ConnectionError):
+        return "connection failed or was reset (some WAFs block this way)"
+    return "request failed"
+
+
+def classify_no_response(exc: Exception, timeout: int) -> dict:
+    """
+    A payload that got no response. The normal request just before it got one, so
+    a connection the site closed or reset is how some WAFs and IPSes block
+    (ModSecurity's drop action, F5, Fortinet): that counts as blocked, marked
+    dropped. A timeout says nothing either way, so it stays an error.
+    """
+    if isinstance(exc, requests.exceptions.ProxyError):  # the proxy failed, not the site
+        return {"status": ERROR, "reason": "the proxy failed", "vendor": None, "reached_app": False}
+    if isinstance(exc, requests.ConnectionError) and not isinstance(exc, requests.Timeout):
+        return {"status": BLOCKED, "reason": "connection closed or reset without a response (dropped)",
+                "vendor": None, "reached_app": False, "dropped": True}
+    return {"status": ERROR, "reason": _no_response_reason(exc, timeout), "vendor": None, "reached_app": False}
+
+
+def baseline_request(session, url: str, timeout: int) -> dict:
+    """One normal request, so payload results can be compared with it."""
+    try:
+        resp = session.get(url, params={DEFAULT_PARAM: BASELINE_VALUE}, timeout=timeout)
+    except requests.RequestException as exc:
+        return {"status_code": None, "blocked": False,
+                "error": f"The normal request to {url} failed: {_no_response_reason(exc, timeout)}."}
+    block = match_block_page(_as_fetch_result(resp))
+    code = resp.status_code
+    blocked = bool(block) or code in BLOCK_STATUSES or code == 429
+    reason = f"{block[0]} block page" if block else f"HTTP {code}"
+    error = None
+    if blocked and code == 429 and not block:
+        error = ("The normal request was rate limited (HTTP 429), so payload results would mean nothing. "
+                 "Wait for the site's limit to reset, then run again with a delay between payloads.")
+    elif blocked:
+        error = (f"The normal request was already blocked ({reason}), so payload results would mean "
+                 "nothing. The site may be blocking this User-Agent or your network: try the "
+                 "User-Agent \"random\" for a real browser one, or check that you can reach the site.")
+    return {"status_code": code, "blocked": blocked, "vendor": block[0] if block else None, "error": error}
+
+
+def classify(resp, plugin: dict, baseline_status: Optional[int], match_block=None) -> dict:
+    """Turn one response into status, reason, vendor and reached_app."""
+    match_block = match_block or match_block_page
+    code = resp.status_code
+    # A known block page first: Kasada and Cloudflare, for instance, block with a 429.
+    block = match_block(_as_fetch_result(resp))
+    if block:
+        return {"status": BLOCKED, "reason": f"{block[0]} block page", "vendor": block[0], "reached_app": False}
+    if code == 429:
+        return {"status": RATE_LIMITED, "reason": "HTTP 429", "vendor": None, "reached_app": False}
+    match = plugin.get("match_criteria") or {}
+    statuses = (BLOCK_STATUSES | _normalize_statuses(match.get("blocked_statuses"))) - {baseline_status}
+    if code in statuses:
+        return {"status": BLOCKED, "reason": f"HTTP {code}", "vendor": None, "reached_app": False}
+    app_error = _app_error(getattr(resp, "text", ""), match.get("error_signatures"))
+    if app_error:
+        return {"status": PASSED, "reason": f'response contains "{app_error}"',
+                "vendor": None, "reached_app": True}
+    if 500 <= code < 600:
+        return {"status": ERROR, "reason": f"HTTP {code} server error", "vendor": None, "reached_app": False}
+    return {"status": PASSED, "reason": f"HTTP {code}", "vendor": None, "reached_app": False}
+
+
+def retry_after(resp) -> Optional[float]:
+    """Seconds the response asks the client to wait (Retry-After: seconds or an HTTP date), or None."""
+    value = str((getattr(resp, "headers", None) or {}).get("Retry-After", "")).strip()
+    if not value:
+        return None
+    if value.isdigit():
+        return float(value)
+    try:
+        when = parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+
+
+def _pause(seconds: float, should_stop: Optional[Callable[[], bool]]) -> bool:
+    """Wait `seconds`, checking should_stop as it goes. False if it asked to stop."""
+    deadline = time.monotonic() + seconds
+    while True:
+        if should_stop and should_stop():
+            return False
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return True
+        _sleep(min(0.2, left))
+
+
+def _row(plugin: dict, payload: dict, http_code: Any, verdict: dict, placement: str = "query") -> dict:
+    raw = str(payload.get("payload", ""))
+    shown = raw if len(raw) <= MAX_PAYLOAD_DISPLAY_LENGTH else raw[:MAX_PAYLOAD_DISPLAY_LENGTH] + "..."
+    shown = shown or "(empty)"  # e.g. an empty User-Agent: a blank cell would read as missing data
+    return {
+        "category": str(plugin.get("name", "")),
+        "cwe": str(plugin.get("cwe", "N/A")),
+        "id": str(payload.get("id", "")),
+        "payload_display": shown,
+        "payload_raw": raw,
+        "status": verdict["status"],
+        "http_code": http_code,
+        "reason": verdict["reason"],
+        "vendor": verdict["vendor"],
+        "reached_app": verdict["reached_app"],
+        # True when the block was a dropped connection rather than a response.
+        "dropped": bool(verdict.get("dropped")),
+        # Older name for reached_app, kept for report readers.
+        "error_signature_matched": verdict["reached_app"],
+        "placement": placement,
+    }
+
+
+def run_signature_test(
+    url: str,
+    plugins: List[dict],
+    session,
+    timeout: int = 5,
+    on_progress: Optional[Callable[[int, str], None]] = None,
+    should_stop: Optional[Callable[[], bool]] = None,
+    delay: float = 0.0,
+    on_wait: Optional[Callable[[float], None]] = None,
+    placements: Optional[List[str]] = None,
+) -> dict:
+    """
+    Send the baseline, then every payload, `delay` seconds apart. With
+    placements beyond "query", each movable payload is sent once per placement
+    (see the module docstring); "skipped_placements" says which were skipped. should_stop is
+    checked before each payload and during waits; once it returns True nothing
+    more is sent. A 429 that says how long to wait (Retry-After, up to
+    MAX_RETRY_WAIT s) is waited out and the payload sent again; on_wait(seconds)
+    is called when such a wait starts and on_wait(0) when it ends. Returns
+    {"baseline": {...}, "rows": [...], "stopped": reason or None, "planned": n,
+     "delay": s, "waits": n, "waited_seconds": s, "placements": [...],
+     "skipped_placements": {placement: reason}}.
+    If the baseline is blocked or fails, rows is empty and baseline["error"] says why.
+    """
+    placements = list(placements or ["query"])
+    delay = max(0.0, min(float(delay or 0), MAX_DELAY))
+    baseline = baseline_request(session, url, timeout)
+    planned = sum(len(p.get("payloads") or []) * len(placements_for(p, placements)) for p in plugins)
+    result = {"baseline": baseline, "rows": [], "stopped": None, "planned": planned,
+              "delay": delay, "waits": 0, "waited_seconds": 0.0, "placements": placements,
+              "skipped_placements": {}}
+    if baseline["error"]:
+        return result
+    normal_status = {"query": baseline["status_code"]}
+    if any(movable(p) for p in plugins):
+        for placement in placements:
+            if placement == "query":
+                continue
+            check = placement_baseline(session, url, placement, timeout)
+            normal_status[placement] = check["status_code"]
+            if check["skip"]:
+                result["skipped_placements"][placement] = check["skip"]
+    skipped = result["skipped_placements"]
+    if skipped:
+        placements = [pl for pl in placements if pl not in skipped]
+        result["planned"] = planned = sum(
+            len(p.get("payloads") or []) * len(placements_for(p, placements)) for p in plugins)
+        if not placements:
+            return result
+
+    def stopped_by_user() -> dict:
+        result["stopped"] = f"Stopped by you: sent {len(result['rows'])} of {planned} payloads."
+        return result
+
+    in_a_row = 0
+    match_block = block_page_matcher()
+    for plugin, payload, placement in [(pl, pa, where) for pl in plugins for pa in pl.get("payloads") or []
+                                       for where in placements_for(pl, placements)]:
+        if should_stop and should_stop():
+            return stopped_by_user()
+        if delay and not _pause(delay, should_stop):
+            return stopped_by_user()
+        retries = 0
+        while True:
+            wait = None
+            try:
+                resp = _send_placed(session, url, plugin, str(payload.get("payload", "")), timeout, placement)
+                verdict = classify(resp, plugin, normal_status.get(placement, baseline["status_code"]),
+                                   match_block)
+                code: Any = resp.status_code
+            except ValueError as exc:
+                verdict = {"status": ERROR, "reason": str(exc), "vendor": None, "reached_app": False}
+                code = "N/A"
+            except requests.RequestException as exc:
+                verdict = classify_no_response(exc, timeout)
+                code = "ERR"
+            if verdict["status"] != RATE_LIMITED:
+                break
+            wait = retry_after(resp)
+            if wait is None:
+                break
+            if wait > MAX_RETRY_WAIT:
+                verdict["reason"] = (f"HTTP 429, and the site asked to wait {wait:.0f} s "
+                                     f"(wafmap waits at most {MAX_RETRY_WAIT} s)")
+                break
+            if retries >= RETRIES_PER_PAYLOAD:
+                verdict["reason"] = f"HTTP 429 again after waiting {retries} times"
+                break
+            retries += 1
+            wait = max(wait, 1.0)
+            if on_wait:
+                on_wait(wait)
+            paused = _pause(wait, should_stop)
+            if on_wait:
+                on_wait(0)
+            result["waits"] += 1
+            result["waited_seconds"] = round(result["waited_seconds"] + wait, 1)
+            if not paused:
+                return stopped_by_user()
+        result["rows"].append(_row(plugin, payload, code, verdict, placement))
+        if on_progress:
+            on_progress(len(result["rows"]), str(plugin.get("name", "")))
+        in_a_row = in_a_row + 1 if verdict["status"] == RATE_LIMITED else 0
+        if in_a_row >= STOP_AFTER_RATE_LIMITED:
+            result["stopped"] = (f"Stopped early: {STOP_AFTER_RATE_LIMITED} responses in a row were "
+                                 f"HTTP 429. Sent {len(result['rows'])} of {planned} payloads. "
+                                 + RATE_LIMIT_HINT)
+            return result
+    return result
+
+
+def summarize(rows: List[dict], planned: Optional[int] = None) -> dict:
+    """
+    Counts plus coverage: the share of payloads with a usable answer (blocked or
+    got through) that were blocked. No usable answers means no coverage (None).
+    """
+    count = lambda status: sum(1 for row in rows if row["status"] == status)  # noqa: E731
+    blocked, passed = count(BLOCKED), count(PASSED)
+    usable = blocked + passed
+    blocked_pct = blocked / usable * 100 if usable else 0.0
+    if not usable:
+        coverage = None
+    elif blocked_pct >= 80:
+        coverage = "HIGH"
+    elif blocked_pct >= 50:
+        coverage = "MEDIUM"
+    else:
+        coverage = "LOW"
+    return {
+        "total": len(rows),
+        "planned": planned if planned is not None else len(rows),
+        "blocked": blocked,
+        "passed": passed,
+        "errors": count(ERROR),
+        "rate_limited": count(RATE_LIMITED),
+        "reached_app": sum(1 for row in rows if row.get("reached_app")),
+        "dropped": sum(1 for row in rows if row.get("dropped")),
+        "usable": usable,
+        "blocked_pct": round(blocked_pct, 1),
+        "passed_pct": round(passed / usable * 100 if usable else 0.0, 1),
+        "coverage": coverage,
+        **({"by_placement": _by_placement(rows)} if len({r.get("placement", "query") for r in rows}) > 1 else {}),
+    }
+
+
+def _by_placement(rows: List[dict]) -> Dict[str, dict]:
+    """Blocked and got-through counts per placement, in placement_order()."""
+    out: Dict[str, dict] = {}
+    for row in rows:
+        entry = out.setdefault(row.get("placement", "query"), {"blocked": 0, "passed": 0, "other": 0})
+        key = {BLOCKED: "blocked", PASSED: "passed"}.get(row["status"], "other")
+        entry[key] += 1
+    for entry in out.values():
+        usable = entry["blocked"] + entry["passed"]
+        entry["usable"] = usable
+        entry["blocked_pct"] = round(entry["blocked"] / usable * 100, 1) if usable else None
+    return dict(sorted(out.items(), key=lambda item: placement_order(item[0])))
+
+
+def placement_order(placement: str) -> Tuple[int, str]:
+    """Query, form, JSON, cookie, Referer, then placements a plugin fixes, by name."""
+    return (PLACEMENTS.index(placement) if placement in PLACEMENTS else len(PLACEMENTS), placement)
+
+
+COVERAGE_MEANING = {
+    "HIGH": "80% or more of the payloads were blocked",
+    "MEDIUM": "50-79% of the payloads were blocked",
+    "LOW": "under 50% of the payloads were blocked",
+}
+
+
+def summary_headline(summary: dict) -> Tuple[str, str]:
+    """The one-line verdict and its kind: "through", "defense" or "unknown"."""
+    if not summary["usable"]:
+        return "No payload got a usable response.", "unknown"
+    if summary["passed"]:
+        return f"{summary['passed']} of {summary['usable']} payloads got through.", "through"
+    return f"All {summary['blocked']} payloads that got a response were blocked.", "defense"
+
+
+def coverage_basis(summary: dict) -> str:
+    """How many payloads coverage rests on, when some got no usable answer; else ""."""
+    if summary["coverage"] and summary["usable"] < summary["planned"]:
+        return f"based on {summary['usable']} of {summary['planned']} payloads"
+    return ""
+
+
+def waited_text(waits: int, seconds: float) -> str:
+    """"10 s for the site's rate limit (once)", or "" when wafmap never waited."""
+    if not waits:
+        return ""
+    return f"{seconds:g} s for the site's rate limit ({'once' if waits == 1 else f'{waits} times'})"
+
+
+def test_signatures(
+    url: str,
+    session: Optional[requests.Session] = None,
+    include_status: bool = False,
+    timeout: int = 5,
+    plugin_filter: Optional[List[str]] = None,
+    delay: float = 0.0,
+) -> Dict[str, Any]:
+    """
+    Module-level API: run the test and return payload key -> blocked (bool), or
+    with include_status a dict with blocked, http_status, plugin, status, reason
+    and reached_app. Returns {} if the normal request is already blocked.
+    """
+    plugins, _ = prepare_plugins(_load_attack_plugins())
+    if plugin_filter:
+        plugins, _ = select_plugins(plugins, ",".join(plugin_filter))
+    run = run_signature_test(url, plugins, session or requests.Session(), timeout, delay=delay)
+    results: Dict[str, Any] = {}
+    for row in run["rows"]:
+        key = f"{row['category']}_{row['id']}"
+        blocked = row["status"] == BLOCKED
+        if include_status:
+            results[key] = {
+                "blocked": blocked,
+                "http_status": row["http_code"] if isinstance(row["http_code"], int) else None,
+                "plugin": row["category"],
+                "status": row["status"],
+                "reason": row["reason"],
+                "reached_app": row["reached_app"],
+                "error_signature_matched": row["reached_app"],
+                "error": row["status"] == ERROR,
+            }
+        else:
+            results[key] = blocked
+    return results

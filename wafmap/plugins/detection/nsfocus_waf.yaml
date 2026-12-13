@@ -1,0 +1,6 @@
+name: "NSFOCUS WAF"
+# Server banner fingerprint from wafw00f.
+type: "waf"
+patterns:
+  - header: "server"
+    contains: "nsfocus"

@@ -1,0 +1,10 @@
+name: "SiteLock"
+# SiteLock TrueShield runs on Imperva, so Imperva signals may appear too.
+# Block-page fingerprint from wafw00f. The "sitelock shield" badge is a trust
+# seal that also appears on normal pages, so it is not used.
+type: "waf"
+block_page:
+  # Served by Imperva, whose default block response is HTTP 403.
+  status: [403]
+  body:
+    - "SiteLock incident ID"

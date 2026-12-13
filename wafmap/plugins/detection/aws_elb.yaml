@@ -1,0 +1,12 @@
+name: "AWS Elastic Load Balancing"
+# ALB/ELB; AWS WAF is often attached here but is not assumed.
+type: "other"
+patterns:
+  - header: "server"
+    contains: "awselb"
+cookies:
+  - "AWSALB"
+  - "AWSALBCORS"
+  - "AWSELB"
+cname:
+  - "elb.amazonaws.com"

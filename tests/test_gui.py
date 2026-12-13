@@ -1,0 +1,791 @@
+import re
+from wafmap.gui import create_app
+
+
+def test_gui_index_page():
+    app = create_app()
+    client = app.test_client()
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert b"<title>wafmap</title>" in response.data
+
+
+def test_gui_categories_endpoint():
+    client = create_app().test_client()
+
+    response = client.get("/api/categories")
+
+    assert response.status_code == 200
+    cats = response.get_json()["categories"]
+    assert cats and all(c["name"] and c["payloads"] > 0 for c in cats)
+    assert [c["name"] for c in cats] == sorted(c["name"] for c in cats)
+
+
+def test_gui_health_endpoint():
+    app = create_app()
+    client = app.test_client()
+
+    response = client.get("/api/health")
+
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["ok"] is True
+    assert payload["service"] == "wafmap-gui"
+
+
+def test_gui_discover_endpoint(monkeypatch):
+    app = create_app()
+    client = app.test_client()
+
+    monkeypatch.setattr(
+        "wafmap.gui.run_discover",
+        lambda payload: {
+            "command": "discover",
+            "target": "https://example.com",
+            "detected": ["Cloudflare"],
+            "evidence": {"Cloudflare": {"header": "CF-Ray", "value": "123"}},
+            "possible": [],
+            "status_code": 200,
+        },
+    )
+
+    response = client.post("/api/discover", json={"url": "example.com"})
+    data = response.get_json()
+    assert response.status_code == 200
+    assert data["command"] == "discover"
+    assert data["detected"] == ["Cloudflare"]
+
+
+def test_gui_test_endpoint(monkeypatch):
+    app = create_app()
+    client = app.test_client()
+
+    monkeypatch.setattr(
+        "wafmap.gui.run_signature_test",
+        lambda payload: {
+            "command": "test",
+            "target": "https://example.com",
+            "summary": {"total": 1, "blocked": 1, "passed": 0, "errors": 0, "blocked_pct": 100.0, "passed_pct": 0.0, "coverage": "HIGH"},
+            "results": [
+                {
+                    "category": "SQL_Injection",
+                    "cwe": "SQL Injection (CWE-89)",
+                    "id": "boolean_true",
+                    "payload_display": "' OR '1'='1' --",
+                    "status": "BLOCKED",
+                    "http_code": 403,
+                }
+            ],
+        },
+    )
+
+    response = client.post("/api/test", json={"url": "example.com", "confirmed": True})
+    data = response.get_json()
+    assert response.status_code == 200
+    assert data["command"] == "test"
+    assert data["summary"]["coverage"] == "HIGH"
+
+
+def test_gui_rate_limit_endpoint(monkeypatch):
+    app = create_app()
+    client = app.test_client()
+
+    monkeypatch.setattr(
+        "wafmap.gui.run_rate_limit",
+        lambda payload: {
+            "command": "rate-limit",
+            "target": "https://example.com",
+            "summary": {"rate_limit_detected": True, "statuses": {"200": 3, "429": 1}},
+        },
+    )
+
+    response = client.post("/api/rate-limit", json={"url": "example.com", "confirmed": True})
+    data = response.get_json()
+    assert response.status_code == 200
+    assert data["command"] == "rate-limit"
+    assert data["summary"]["rate_limit_detected"] is True
+
+
+def test_gui_missing_url_rejected():
+    app = create_app()
+    client = app.test_client()
+
+    response = client.post("/api/test", json={})
+    payload = response.get_json()
+    assert response.status_code == 400
+    assert "url is required" in payload["error"]
+
+
+def test_gui_discover_unreachable_target_returns_plain_error(monkeypatch):
+    import requests
+    from wafmap.discovery import DnsResult, Discovery
+
+    monkeypatch.setattr("wafmap.gui.run_discovery", lambda url, session=None, timeout=5, probe=False: Discovery(
+        target=url, http=None, dns=DnsResult(), evidence={},
+        error="nope.example was not found in DNS. Check the hostname for typos.", error_detail="raw"))
+    monkeypatch.setattr("wafmap.gui.run_signature_test", lambda payload: (_ for _ in ()).throw(
+        requests.ConnectionError("[Errno 61] Connection refused")))
+    client = create_app().test_client()
+
+    discover = client.post("/api/discover", json={"url": "nope.example"})
+    test = client.post("/api/test", json={"url": "nope.example", "confirmed": True})
+
+    assert discover.status_code == 502
+    assert discover.get_json()["error"] == "nope.example was not found in DNS. Check the hostname for typos."
+    assert test.get_json()["error"] == "nope.example refused the connection on port 443."
+
+
+def test_gui_serves_brand_logo_and_icons():
+    client = create_app().test_client()
+
+    page = client.get("/").data
+    assert b'src="/static/brand/wafmap-logo-dark.svg"' in page
+    assert b'rel="manifest" href="/static/brand/site.webmanifest"' in page
+    assert b'<meta name="theme-color" content="#080F26">' in page
+    for path in ("/favicon.ico", "/static/brand/favicon.svg", "/static/brand/apple-touch-icon.png",
+                 "/static/brand/site.webmanifest", "/static/brand/icon-192.png",
+                 "/static/brand/icon-512.png", "/static/brand/maskable-512.png",
+                 "/static/brand/wafmap-logo-dark.svg"):
+        response = client.get(path)
+        assert response.status_code == 200, path
+        response.close()
+
+
+class _FakeServer:
+    def __init__(self, port):
+        self.port, self.served, self.closed = port, False, False
+
+    def serve_forever(self):
+        self.served = True
+
+    def server_close(self):
+        self.closed = True
+
+
+def _fake_make_server(busy):
+    def make_server(host, port, app, threaded=False, request_handler=None):
+        if port in busy:
+            raise OSError(48, "Address already in use")
+        return _FakeServer(port)
+    return make_server
+
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _ports_look_free(monkeypatch):
+    # The real port probe would depend on what this machine is running.
+    monkeypatch.setattr("wafmap.gui._port_is_free", lambda host, port: None)
+
+
+def test_gui_uses_next_free_port_and_opens_browser(monkeypatch, capsys):
+    import webbrowser
+    from wafmap import gui
+
+    opened = []
+    monkeypatch.setattr("werkzeug.serving.make_server", _fake_make_server(busy={8000, 8001}))
+    monkeypatch.setattr(webbrowser, "open", opened.append)
+
+    gui.main([])
+
+    assert opened == ["http://127.0.0.1:8002"]
+    assert "running at http://127.0.0.1:8002 (port 8000 was in use)" in capsys.readouterr().out
+
+
+def test_gui_default_port_is_8000_and_no_browser_flag(monkeypatch, capsys):
+    import webbrowser
+    from wafmap import gui
+
+    opened = []
+    monkeypatch.setattr("werkzeug.serving.make_server", _fake_make_server(busy=set()))
+    monkeypatch.setattr(webbrowser, "open", opened.append)
+
+    gui.main(["--no-browser"])
+
+    assert opened == []
+    assert "running at http://127.0.0.1:8000. Press Ctrl+C" in capsys.readouterr().out
+
+
+def test_gui_exits_clearly_when_no_port_is_free(monkeypatch):
+    import pytest
+    from wafmap import gui
+
+    monkeypatch.setattr("werkzeug.serving.make_server", _fake_make_server(busy=set(range(8000, 8051))))
+    with pytest.raises(SystemExit, match="Ports 8000-8050 on 127.0.0.1 are all in use"):
+        gui.main(["--no-browser"])
+
+    # An explicit --port is used as given, with no fallback.
+    monkeypatch.setattr("werkzeug.serving.make_server", _fake_make_server(busy={9000}))
+    with pytest.raises(SystemExit, match="Port 9000 on 127.0.0.1 is not available"):
+        gui.main(["--port", "9000", "--no-browser"])
+
+
+def test_gui_rate_limit_requires_confirmation_and_caps_window(monkeypatch):
+    calls = []
+    monkeypatch.setattr("wafmap.gui.run_rate_limit", lambda payload: calls.append(payload) or {"summary": {}})
+    client = create_app().test_client()
+
+    unconfirmed = client.post("/api/rate-limit", json={"url": "example.com"})
+    too_long = client.post("/api/rate-limit", json={"url": "example.com", "confirmed": True, "window": 61})
+    page = client.get("/").data
+
+    assert unconfirmed.status_code == 400
+    assert "Confirm that you are authorised" in unconfirmed.get_json()["error"]
+    assert too_long.status_code == 400
+    assert "between 1 and 60 seconds" in too_long.get_json()["error"]
+    assert calls == []
+    assert b'id="rate-confirm"' in page and b'max="60"' in page
+
+
+def test_gui_rate_limit_caps_rps_and_has_no_user_agent_field(monkeypatch):
+    calls = []
+    monkeypatch.setattr("wafmap.gui.run_rate_limit", lambda payload: calls.append(payload) or {"summary": {}})
+    client = create_app().test_client()
+
+    too_fast = client.post("/api/rate-limit", json={"url": "example.com", "confirmed": True, "rps": 51})
+    too_many_workers = client.post("/api/rate-limit", json={"url": "example.com", "confirmed": True, "concurrency": 500})
+    page = client.get("/").data
+
+    assert too_fast.status_code == 400 and "between 1 and 50" in too_fast.get_json()["error"]
+    assert too_many_workers.status_code == 400
+    assert calls == []
+    assert b'id="rate-ua"' not in page
+
+
+def test_gui_signature_test_requires_confirmation(monkeypatch):
+    called = []
+    monkeypatch.setattr("wafmap.gui.run_signature_test", lambda payload: called.append(payload) or {})
+    client = create_app().test_client()
+
+    response = client.post("/api/test", json={"url": "example.com"})
+
+    assert response.status_code == 400
+    assert "authorised" in response.get_json()["error"]
+    assert called == []
+
+
+def test_gui_signature_test_reports_blocked_normal_request(monkeypatch):
+    monkeypatch.setattr("wafmap.gui.run_signature_test", lambda payload: {
+        "command": "test", "error": "The normal request was already blocked (HTTP 403), so ...", "results": []})
+    response = create_app().test_client().post("/api/test", json={"url": "example.com", "confirmed": True})
+
+    assert response.status_code == 409
+    assert response.get_json()["error"].startswith("The normal request was already blocked")
+
+
+def test_gui_page_has_signature_confirmation_box():
+    page = create_app().test_client().get("/").get_data(as_text=True)
+    assert 'id="test-confirm"' in page
+
+
+def test_gui_rate_limit_reports_refused_first_request(monkeypatch):
+    monkeypatch.setattr("wafmap.gui.run_rate_limit", lambda payload: {
+        "command": "rate-limit", "summary": {"error": "The first request was already refused (HTTP 403), ..."}})
+    response = create_app().test_client().post("/api/rate-limit", json={"url": "example.com", "confirmed": True})
+
+    assert response.status_code == 409
+    assert response.get_json()["error"].startswith("The first request was already refused")
+
+
+# ---- Hardening ----
+
+import threading
+import time
+
+import pytest
+
+import wafmap.gui as gui
+
+
+def test_gui_refuses_requests_addressed_to_another_host():
+    client = create_app().test_client()
+
+    rebound = client.post("/api/discover", json={"url": "example.com"}, headers={"Host": "attacker.example:8000"})
+    page = client.get("/", headers={"Host": "attacker.example:8000"})
+    local = client.get("/api/health", headers={"Host": "127.0.0.1:8000"})
+    ipv6 = client.get("/api/health", headers={"Host": "[::1]:8000"})
+
+    assert rebound.status_code == 403 and "127.0.0.1 or localhost" in rebound.get_json()["error"]
+    assert page.status_code == 403
+    assert local.status_code == 200 and ipv6.status_code == 200
+
+
+def test_gui_refuses_requests_from_other_sites():
+    client = create_app().test_client()
+
+    foreign = client.post("/api/discover", json={"url": "example.com"},
+                          headers={"Host": "127.0.0.1:8000", "Origin": "https://attacker.example"})
+    same = client.get("/api/health", headers={"Host": "127.0.0.1:8000", "Origin": "http://127.0.0.1:8000"})
+
+    assert foreign.status_code == 403
+    assert same.status_code == 200
+
+
+def test_gui_allow_remote_accepts_other_host_names():
+    client = create_app(allow_any_host=True).test_client()
+    assert client.get("/api/health", headers={"Host": "192.168.1.20:8000"}).status_code == 200
+
+
+def test_gui_sends_protective_headers():
+    response = create_app().test_client().get("/")
+
+    assert response.headers["X-Frame-Options"] == "DENY"
+    assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
+
+
+@pytest.mark.parametrize("endpoint, extra", [("/api/discover", {}), ("/api/test", {"confirmed": True}),
+                                             ("/api/rate-limit", {"confirmed": True})])
+@pytest.mark.parametrize("timeout", ["abc", 0, 121, 100000, True])
+def test_gui_rejects_bad_timeouts(monkeypatch, endpoint, extra, timeout):
+    for name in ("run_discover", "run_signature_test", "run_rate_limit"):
+        monkeypatch.setattr(gui, name, lambda *a, **k: pytest.fail("should not run"))
+    response = create_app().test_client().post(endpoint, json={"url": "example.com", "timeout": timeout, **extra})
+
+    assert response.status_code == 400
+    assert response.get_json()["error"] == "Timeout must be between 1 and 120 seconds."
+
+
+def test_gui_internal_errors_are_plain_unless_debug(monkeypatch, capsys):
+    def boom(payload):
+        raise KeyError("secret detail")
+
+    monkeypatch.setattr(gui, "run_discover", boom)
+    plain = create_app()
+    debug = create_app()
+    debug.debug = True
+
+    quiet = plain.test_client().post("/api/discover", json={"url": "example.com"}).get_json()
+    loud = debug.test_client().post("/api/discover", json={"url": "example.com"}).get_json()
+
+    assert quiet["error"].startswith("wafmap hit an internal error (KeyError)")
+    assert "secret detail" not in quiet["error"] and "detail" not in quiet
+    assert "secret detail" in loud["detail"]
+    assert "secret detail" in capsys.readouterr().err  # The traceback goes to the terminal.
+
+
+def test_gui_main_refuses_a_reachable_host_without_allow_remote(monkeypatch):
+    monkeypatch.setattr(gui, "_bind_server", lambda *a: pytest.fail("should not bind"))
+    with pytest.raises(SystemExit) as exc:
+        gui.main(["--host", "0.0.0.0", "--no-browser"])
+    assert "Refusing to listen on 0.0.0.0" in str(exc.value) and "--allow-remote" in str(exc.value)
+
+
+def test_gui_main_warns_with_allow_remote(monkeypatch, capsys):
+    class Server:
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            pass
+
+    seen = {}
+    monkeypatch.setattr(gui, "_bind_server", lambda app, host, ports, verbose=False: (seen.setdefault("app", app), Server())[1:] + (8000,))
+    gui.main(["--host", "0.0.0.0", "--allow-remote", "--no-browser"])
+
+    assert "reachable on 0.0.0.0 and has no login" in capsys.readouterr().err
+    client = seen["app"].test_client()
+    assert client.get("/api/health", headers={"Host": "192.168.1.20:8000"}).status_code == 200
+
+
+
+def test_gui_container_listens_everywhere_but_keeps_the_localhost_check(monkeypatch, capsys):
+    import webbrowser
+
+    class Server:
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            pass
+
+    seen = {}
+
+    def bind(app, host, ports, verbose=False):
+        seen.update(app=app, host=host, ports=ports)
+        return Server(), 8000
+
+    monkeypatch.setattr(gui, "_bind_server", bind)
+    monkeypatch.setattr(webbrowser, "open", lambda url: pytest.fail("no browser in a container"))
+    gui.main(["--container"])
+
+    out, err = capsys.readouterr()
+    assert seen["host"] == "0.0.0.0" and seen["ports"][0] == 8000
+    assert "-p 127.0.0.1:8000:8000" in out and "no login" not in err
+    token = re.search(r"\?token=([A-Za-z0-9_-]+)", out).group(1)
+    local = {"Host": "localhost:8000"}
+
+    # Without the token nothing answers, even to a client that claims to be localhost.
+    client = seen["app"].test_client()
+    assert client.get("/", headers=local).status_code == 401
+    assert client.get("/api/health", headers=local).status_code == 401
+    assert client.get("/?token=wrong", headers=local).status_code == 401
+
+    # The printed address swaps the token for a cookie, then everything works.
+    first = client.get(f"/?token={token}", headers=local)
+    assert first.status_code == 302 and first.headers["Location"].endswith("/")
+    cookie = first.headers["Set-Cookie"]
+    assert "HttpOnly" in cookie and "SameSite=Strict" in cookie
+    assert client.get("/", headers=local).status_code == 200
+    assert client.get("/api/health", headers=local).status_code == 200
+
+    # A page using DNS rebinding is refused before the token matters.
+    assert client.get("/api/health", headers={"Host": "evil.example:8000"}).status_code == 403
+    # A second run has its own token: the first one's cookie doesn't open it.
+    capsys.readouterr()
+    gui.main(["--container"])
+    assert client.get("/api/health", headers=local).status_code == 200  # first app, still fine
+    other = seen["app"].test_client()
+    assert other.get("/api/health", headers=local).status_code == 401
+
+
+def test_gui_without_container_needs_no_token():
+    client = create_app().test_client()
+    assert client.get("/api/health").status_code == 200
+
+
+def test_gui_container_refuses_a_host():
+    with pytest.raises(SystemExit, match="leave out --host"):
+        gui.main(["--container", "--host", "127.0.0.1"])
+
+# ---- Background runs ----
+
+def _wait(client, job_id, timeout=5):
+    deadline = time.monotonic() + timeout
+    while True:
+        view = client.get(f"/api/jobs/{job_id}").get_json()
+        if view["state"] != "running" or time.monotonic() > deadline:
+            return view
+        time.sleep(0.02)
+
+
+def test_gui_job_runs_in_background_reports_progress_and_result(monkeypatch):
+    release = threading.Event()
+
+    def fake(payload, on_progress=None, should_stop=None):
+        on_progress(3, {"200": 3})
+        release.wait(2)
+        return {"command": "rate-limit", "summary": {"error": None, "requests_sent": 50}}
+
+    monkeypatch.setattr(gui, "run_rate_limit", fake)
+    client = create_app().test_client()
+    started = client.post("/api/jobs", json={"command": "rate-limit", "url": "example.com", "confirmed": True,
+                                             "rps": 10, "window": 5})
+    job = started.get_json()
+    assert started.status_code == 202 and job["state"] == "running" and job["total"] == 50
+
+    time.sleep(0.05)
+    assert client.get(f"/api/jobs/{job['id']}").get_json()["done"] == 3
+    release.set()
+    done = _wait(client, job["id"])
+    assert done["state"] == "done" and done["result"]["summary"]["requests_sent"] == 50
+
+
+def test_gui_job_can_be_stopped(monkeypatch):
+    def fake(payload, on_progress=None, should_stop=None, on_wait=None):
+        while not should_stop():
+            time.sleep(0.01)
+        return {"command": "test", "error": None, "stopped": "Stopped by you: sent 2 of 19 payloads.", "results": []}
+
+    monkeypatch.setattr(gui, "run_signature_test", fake)
+    client = create_app().test_client()
+    job = client.post("/api/jobs", json={"command": "test", "url": "example.com", "confirmed": True}).get_json()
+
+    client.post(f"/api/jobs/{job['id']}/stop")
+    view = _wait(client, job["id"])
+    assert view["state"] == "stopped"
+    assert view["result"]["stopped"].startswith("Stopped by you")
+
+
+def test_gui_job_stops_when_the_page_stops_following_it(monkeypatch):
+    monkeypatch.setattr(gui, "ABANDONED_AFTER", 0.1)
+    stopped = threading.Event()
+
+    def fake(payload, on_progress=None, should_stop=None):
+        while not should_stop():
+            time.sleep(0.01)
+        stopped.set()
+        return {"command": "rate-limit", "summary": {"error": None, "stopped_by_user": True}}
+
+    monkeypatch.setattr(gui, "run_rate_limit", fake)
+    client = create_app().test_client()
+    client.post("/api/jobs", json={"command": "rate-limit", "url": "example.com", "confirmed": True})
+
+    assert stopped.wait(2)  # Nobody asked for progress, so the run stopped by itself.
+
+
+def test_gui_only_one_rate_limit_run_at_a_time(monkeypatch):
+    release = threading.Event()
+
+    def fake(payload, on_progress=None, should_stop=None):
+        release.wait(2)
+        return {"command": "rate-limit", "summary": {"error": None}}
+
+    monkeypatch.setattr(gui, "run_rate_limit", fake)
+    client = create_app().test_client()
+    body = {"command": "rate-limit", "url": "example.com", "confirmed": True}
+
+    first = client.post("/api/jobs", json=body)
+    second = client.post("/api/jobs", json=body)
+    direct = client.post("/api/rate-limit", json=body)
+    assert first.status_code == 202
+    assert second.status_code == 409 and "already running" in second.get_json()["error"]
+    assert direct.status_code == 409
+
+    release.set()
+    _wait(client, first.get_json()["id"])
+    assert client.post("/api/jobs", json=body).status_code == 202  # Free again once it ends.
+    release.set()
+
+
+def test_gui_job_failure_carries_the_reason(monkeypatch):
+    monkeypatch.setattr(gui, "run_signature_test", lambda payload, **kw: {
+        "command": "test", "error": "The normal request was already blocked (HTTP 403).", "results": []})
+    client = create_app().test_client()
+    job = client.post("/api/jobs", json={"command": "test", "url": "example.com", "confirmed": True}).get_json()
+
+    view = _wait(client, job["id"])
+    assert view["state"] == "failed" and view["error"].startswith("The normal request was already blocked")
+
+
+def test_gui_job_checks_input_before_starting(monkeypatch):
+    monkeypatch.setattr(gui, "run_rate_limit", lambda *a, **k: pytest.fail("should not run"))
+    client = create_app().test_client()
+
+    unconfirmed = client.post("/api/jobs", json={"command": "rate-limit", "url": "example.com"})
+    too_fast = client.post("/api/jobs", json={"command": "rate-limit", "url": "example.com", "confirmed": True, "rps": 99})
+    unknown = client.post("/api/jobs", json={"command": "test", "url": "example.com", "confirmed": True, "only": "Nope"})
+    missing = client.get("/api/jobs/nope")
+
+    assert unconfirmed.status_code == 400 and too_fast.status_code == 400
+    assert unknown.status_code == 400 and "Unknown attack categories: Nope" in unknown.get_json()["error"]
+    assert missing.status_code == 404
+
+
+def test_signature_engine_stops_when_asked():
+    import wafmap.signature_tests as sigtest
+
+    class Resp:
+        status_code, headers, text, url, history = 200, {}, "ok", "https://example.com", []
+
+    class Session:
+        headers = {}
+        def get(self, *a, **k): return Resp()
+        def request(self, *a, **k): return Resp()
+        def post(self, *a, **k): return Resp()
+
+    plugins = [{"name": "X", "payloads": [{"id": str(i), "payload": "p"} for i in range(5)]}]
+    calls = iter([False, False, True])
+    run = sigtest.run_signature_test("https://example.com", plugins, Session(), should_stop=lambda: next(calls))
+
+    assert len(run["rows"]) == 2
+    assert run["stopped"] == "Stopped by you: sent 2 of 5 payloads."
+
+
+# ---- Saving results ----
+
+def test_gui_report_saves_signature_results_in_the_cli_shape():
+    result = {"command": "test", "target": "https://Example.com/x", "summary": {}, "results": [
+        {"category": "SQL_Injection", "cwe": "CWE-89", "id": "a", "payload_raw": "' OR 1=1", "payload_display": "' OR",
+         "status": "BLOCKED", "http_code": 403, "reason": "HTTP 403"}]}
+    client = create_app().test_client()
+
+    as_json = client.post("/api/report", json={"format": "json", "data": result})
+    as_html = client.post("/api/report", json={"format": "html", "data": result})
+
+    assert as_json.status_code == 200
+    assert as_json.get_json()["command"] == "signatures"
+    assert as_json.get_json()["results"] == [["SQL_Injection", "CWE-89", "a", "' OR 1=1", "BLOCKED", 403, "HTTP 403", "query"]]
+    assert 'filename="wafmap-signatures-example.com-' in as_json.headers["Content-Disposition"]
+    assert as_html.mimetype == "text/html" and b"Signature test report" in as_html.data
+    assert b"&#x27; OR 1=1" in as_html.data
+
+
+def test_gui_report_rejects_bad_requests():
+    client = create_app().test_client()
+    assert client.post("/api/report", json={"format": "pdf", "data": {}}).status_code == 400
+    assert client.post("/api/report", json={"format": "json"}).status_code == 400
+
+
+def test_gui_page_has_stop_progress_and_save_controls():
+    page = create_app().test_client().get("/").get_data(as_text=True)
+    assert 'id="test-meter"' in page and 'id="rate-meter"' in page
+    assert '"/api/jobs"' in page and "/stop" in page and "sendBeacon" in page
+    assert 'data-save="html"' in page and 'id="test-count">every attack payload<' in page
+
+
+def test_gui_page_resets_forms_without_a_progress_bar():
+    # Discover has no progress bar; the shared cleanup must not fail on it and leave "Running…".
+    page = create_app().test_client().get("/").get_data(as_text=True)
+    assert 'id="discover-meter"' not in page
+    assert "if (meter) meter.hidden = true;" in page
+
+
+@pytest.mark.parametrize("delay", ["abc", -1, 11, True])
+def test_gui_rejects_a_bad_delay(delay):
+    client = create_app().test_client()
+
+    response = client.post("/api/jobs", json={"command": "test", "url": "example.com", "confirmed": True,
+                                              "delay": delay})
+
+    assert response.status_code == 400
+    assert "Delay must be between 0 and 10 seconds." in response.get_json()["error"]
+
+
+def test_gui_job_shows_a_rate_limit_wait(monkeypatch):
+    seen = []
+
+    def fake(payload, on_progress=None, should_stop=None, on_wait=None):
+        on_wait(10)
+        while not should_stop() and not seen:
+            time.sleep(0.01)
+        on_wait(0)
+        return {"command": "test", "error": None, "stopped": None, "results": []}
+
+    monkeypatch.setattr(gui, "run_signature_test", fake)
+    client = create_app().test_client()
+    job = client.post("/api/jobs", json={"command": "test", "url": "example.com", "confirmed": True,
+                                         "delay": 1.5}).get_json()
+    for _ in range(100):
+        view = client.get(f"/api/jobs/{job['id']}").get_json()
+        if view["waiting"]:
+            break
+        time.sleep(0.01)
+    seen.append(True)
+
+    assert view["waiting"] == 10
+    for _ in range(100):
+        view = client.get(f"/api/jobs/{job['id']}").get_json()
+        if view["state"] != "running":
+            break
+        time.sleep(0.01)
+    assert (view["state"], view["waiting"]) == ("done", 0)
+
+
+def test_gui_page_has_the_delay_field_and_wait_message():
+    page = create_app().test_client().get("/").get_data(as_text=True)
+
+    assert 'id="test-delay"' in page
+    assert 'delay: num("#test-delay", 0)' in page
+    assert "Rate limited: waiting " in page
+    assert "(based on " in page
+
+
+def test_every_default_user_agent_carries_the_version():
+    import wafmap
+    from wafmap import rate_limiter
+
+    version = wafmap.__version__
+
+    assert gui.resolve_user_agent(None) == f"wafmap-{version} (web UI)"
+    assert gui.resolve_user_agent("  ") == f"wafmap-{version} (web UI)"
+    assert gui.resolve_user_agent("my-scanner") == "my-scanner"
+    assert rate_limiter._identifying_user_agent() == f"wafmap-{version} (rate-limit test)"
+    page = create_app().test_client().get("/").get_data(as_text=True)
+    assert page.count(f'placeholder="wafmap-{version} (web UI), random or your own"') == 2
+    assert "{{GUI_USER_AGENT}}" not in page
+
+
+def test_gui_page_keeps_results_inside_a_phone_screen_and_findings_first():
+    page = create_app().test_client().get("/").get_data(as_text=True)
+    # A wide results table scrolls or becomes cards instead of widening the page.
+    assert "grid-template-columns: minmax(0, 1fr)" in page and "table.cards" in page
+    # Authorisation sits under the URL bar and greys out Run until ticked.
+    assert page.index('id="test-confirm"') < page.index('id="test-cats"')
+    assert "data-consent" in page and ".run.locked" in page
+    # Payloads that got through are listed first.
+    assert "PASSED: 0" in page
+
+
+def test_gui_logs_each_request_only_with_verbose():
+    from io import BytesIO
+    from wafmap import gui
+
+    def logged(verbose):
+        handler = gui._request_handler(verbose)
+        lines = []
+        request = handler.__new__(handler)  # Only the logging is under test, not a live socket.
+        request.requestline, request.command, request.client_address = "GET /api/jobs/abc HTTP/1.1", "GET", ("127.0.0.1", 5000)
+        request.log = lambda kind, message, *args: lines.append(message % args)
+        request.log_request(200)
+        return lines
+
+    assert logged(False) == []
+    assert len(logged(True)) == 1 and "/api/jobs/abc" in logged(True)[0]
+
+
+def test_gui_prints_errors_and_warnings_without_verbose(capsys):
+    from wafmap import gui
+
+    client = create_app().test_client()
+    client.post("/api/test", json={"url": "https://site.test"})  # not confirmed: refused
+    err = capsys.readouterr().err
+    assert "warning: POST /api/test (400):" in err and "authorised" in err
+
+    gui.log_problem("warning", "Skipping plugin 'X': missing payloads list.", once=True)
+    gui.log_problem("warning", "Skipping plugin 'X': missing payloads list.", once=True)
+    assert capsys.readouterr().err.count("Skipping plugin 'X'") == 1
+
+    assert client.get("/api/health").status_code == 200
+    assert capsys.readouterr().err == ""  # requests that worked stay quiet
+
+
+def test_gui_terminal_lines_carry_no_control_characters(capsys):
+    client = create_app().test_client()
+    client.get("/%1b[2J%1b]0;owned%07x%0d%0afake line")
+    err = capsys.readouterr().err
+    assert err.count("\n") == 1 and "\x1b" not in err and "\x07" not in err and "\r" not in err
+    assert "warning: GET /[2J]0;ownedx fake line (404)" in err
+
+
+def test_the_page_footer_links_to_github_and_names_the_version():
+    from wafmap import __version__
+    page = gui.page_html()
+    assert '<footer class="foot">' in page
+    assert 'href="https://github.com/wafmap/wafmap"' in page
+    assert 'rel="noopener noreferrer"' in page
+    assert f"wafmap {__version__}" in page
+    assert "{{VERSION}}" not in page
+
+
+def test_the_page_asks_before_each_run_by_default():
+    page = gui.page_html()
+    assert 'data-assume-yes=""' in page
+    assert "Asked again before each run." in page
+    assert "{{ASSUME_YES}}" not in page
+
+
+@pytest.mark.parametrize("flag", ["--yes", "-y"])
+def test_gui_yes_keeps_the_authorisation_boxes_ticked(monkeypatch, flag):
+    class Server:
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            pass
+
+    seen = {}
+    monkeypatch.setattr(gui, "_bind_server", lambda app, host, ports, verbose=False: (seen.setdefault("app", app), Server())[1:] + (8000,))
+    gui.main([flag, "--no-browser"])
+
+    client = seen["app"].test_client()
+    page = client.get("/", headers={"Host": "127.0.0.1:8000"}).get_data(as_text=True)
+    assert 'data-assume-yes="1"' in page
+    # The server still refuses a run that doesn't say it is authorised.
+    response = client.post("/api/jobs", json={"command": "test", "url": "https://example.com"},
+                           headers={"Host": "127.0.0.1:8000"})
+    assert response.status_code == 400
+
+
+def test_gui_checks_placements_and_marks_movable_categories():
+    client = gui.create_app().test_client()
+    base = {"command": "test", "url": "https://example.com", "confirmed": True}
+    for bad, message in ((["body"], "Unknown placement"), ("json", "Placements must be a list")):
+        response = client.post("/api/jobs", json={**base, "placements": bad}, headers={"Host": "127.0.0.1:8000"})
+        assert response.status_code == 400 and message in response.get_json()["error"]
+    cats = {c["name"]: c for c in client.get("/api/categories", headers={"Host": "127.0.0.1:8000"}).get_json()["categories"]}
+    assert cats["SQL_Injection"]["movable"] is True and cats["NON_BROWSER_CLIENT"]["movable"] is False

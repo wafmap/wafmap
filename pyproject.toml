@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wafmap"
+version = "1.0.0"
+description = "Map the CDN, WAF and bot protection in front of a site."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "FSL-1.1-ALv2"
+license-files = ["LICENSE"]
+authors = [{ name = "atenreiro" }]
+keywords = ["waf", "cdn", "bot-protection", "fingerprinting", "rate-limit", "security-testing"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Environment :: Web Environment",
+    "Intended Audience :: Information Technology",
+    "Intended Audience :: System Administrators",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Internet :: WWW/HTTP",
+    "Topic :: Security",
+]
+dependencies = [
+    "click>=8.0",
+    "requests>=2.25",
+    # requests allows urllib3 releases that fail to import on Python 3.10+ (before 1.26.5).
+    "urllib3>=1.26.5",
+    # 6.0 does not build on Python 3.12+.
+    "PyYAML>=6.0.1",
+    "rich>=12.0",
+    "Flask>=2.2",
+    # Imported directly by the web UI (werkzeug.serving); Flask 2.2 needs 2.2 anyway.
+    "Werkzeug>=2.2",
+]
+
+[project.optional-dependencies]
+# 7.2 drops the old "py" package, whose earliest versions fail on Python 3.12+.
+test = ["pytest>=8.0"]
+
+[project.urls]
+Homepage = "https://github.com/wafmap/wafmap"
+Issues = "https://github.com/wafmap/wafmap/issues"
+
+[project.scripts]
+wafmap = "wafmap.cli:cli"
+wafmap-gui = "wafmap.gui:main"
+
+[tool.setuptools.packages.find]
+include = ["wafmap*"]
+
+[tool.setuptools.package-data]
+"wafmap.config" = ["*.json"]
+"wafmap.plugins" = ["attacks/*.yaml", "detection/*.yaml"]
+"wafmap" = ["static/brand/*"]

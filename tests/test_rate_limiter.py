@@ -1,0 +1,268 @@
+import time
+from threading import Lock
+
+import pytest
+import requests
+
+import wafmap.rate_limiter as rate_limiter
+
+REAL_SLEEP = time.sleep  # The autouse fixture below replaces time.sleep for the whole module.
+
+
+class _FakeResponse:
+    def __init__(self, status_code, headers=None, url="https://example.com", text="", history=()):
+        self.status_code = status_code
+        self.headers = headers or {}
+        self.url = url
+        self.text = text
+        self.history = list(history)
+
+
+class _FakeSession:
+    """
+    The first request (allow_redirects=True) gets `first`; the burst cycles
+    through `statuses`. A status can be an exception class to raise.
+    """
+
+    def __init__(self, statuses, first=200, first_url="https://example.com", headers=None):
+        self._statuses = list(statuses)
+        self._first, self._first_url = first, first_url
+        self._headers = headers
+        self._idx = 0
+        self._lock = Lock()
+        self.headers = {}
+        self.calls = []
+
+    def mount(self, prefix, adapter):
+        pass
+
+    def request(self, method, url, timeout=5, allow_redirects=True):
+        with self._lock:
+            self.calls.append((method, url, allow_redirects))
+            if allow_redirects:
+                if isinstance(self._first, type) and issubclass(self._first, Exception):
+                    raise self._first("boom")
+                history = [object()] if self._first_url != url else []
+                return _FakeResponse(self._first, url=self._first_url, history=history)
+            n = self._idx
+            self._idx += 1
+        status = self._statuses[n % len(self._statuses)]
+        if isinstance(status, type) and issubclass(status, Exception):
+            raise status("boom")
+        headers = self._headers(n) if self._headers else ({"Retry-After": "1"} if status == 429 else {})
+        return _FakeResponse(status, headers=headers, url=url)
+
+
+@pytest.fixture(autouse=True)
+def _no_sleep(monkeypatch):
+    monkeypatch.setattr(rate_limiter.time, "sleep", lambda _: None)
+
+
+def _run(monkeypatch, session, **kwargs):
+    monkeypatch.setattr(rate_limiter.requests, "Session", lambda: session)
+    options = {"rps": 10, "window": 1, "concurrency": 1, **kwargs}
+    return rate_limiter.test_rate_limiter("https://example.com", **options)
+
+
+def test_rate_limiter_counts_429_and_reports_headers(monkeypatch):
+    session = _FakeSession([200, 429, 200, 503])
+    summary = _run(monkeypatch, session, rps=4, timeout=7, concurrency=2)
+
+    assert summary["total_requests"] == 4
+    assert summary["responses_received"] == 4
+    assert summary["statuses"]["429"] == 1
+    assert summary["rate_limited_requests"] == 2  # The 429, and a 503 the first request did not get.
+    assert summary["limited_by"] == {"HTTP 429": 1, "HTTP 503": 1}
+    assert summary["rate_limit_detected"] is True
+    assert summary["advertised_limits"]["retry-after"] == {"first": "1", "last": "1"}
+    assert summary["status_families"] == {"2xx": 2, "3xx": 0, "4xx": 1, "5xx": 1, "err": 0}
+    assert summary["timeout_seconds"] == 7
+    assert summary["worker_threads"] == 2
+    assert session.headers["User-Agent"] == rate_limiter.RATE_LIMIT_USER_AGENT
+    assert rate_limiter.RATE_LIMIT_USER_AGENT.startswith("wafmap-")
+    assert summary["requests_sent"] == 4
+    assert summary["first_status"] == 200
+
+
+def test_rate_limiter_rejects_invalid_method():
+    with pytest.raises(ValueError, match="Unsupported method"):
+        rate_limiter.test_rate_limiter("https://example.com", method="PUT")
+
+
+def test_rate_limiter_rejects_window_over_limit():
+    with pytest.raises(ValueError, match="between 1 and 60 seconds"):
+        rate_limiter.test_rate_limiter("https://example.com", window=61)
+
+
+def test_rate_limiter_rejects_rps_over_limit():
+    with pytest.raises(ValueError, match="between 1 and 50"):
+        rate_limiter.test_rate_limiter("https://example.com", rps=51)
+
+
+@pytest.mark.parametrize("limit_status", [429, 503, 403])
+def test_rate_limiter_detects_limiting_by_429_503_or_403_and_when_it_started(monkeypatch, limit_status):
+    session = _FakeSession([200] * 8 + [limit_status] * 40)
+    summary = _run(monkeypatch, session, rps=50, window=1)
+
+    assert summary["rate_limit_detected"] is True
+    assert summary["limited_from_request"] == 9
+    assert summary["limited_first_by"] == f"HTTP {limit_status}"
+    assert summary["stopped_after_rate_limiting"] is True
+    assert summary["requests_sent"] == 13  # 8 fine, then 5 limited in a row.
+
+
+def test_rate_limiter_treats_a_status_the_first_request_also_got_as_normal(monkeypatch):
+    summary = _run(monkeypatch, _FakeSession([404], first=404))
+
+    assert summary["error"] is None
+    assert summary["rate_limit_detected"] is False
+
+
+def test_rate_limiter_recognises_block_pages(monkeypatch):
+    page = "The requested URL was rejected. Please consult with your administrator."
+
+    class BlockPageSession(_FakeSession):
+        def request(self, method, url, timeout=5, allow_redirects=True):
+            resp = super().request(method, url, timeout, allow_redirects)
+            if not allow_redirects and self._idx > 3:
+                resp.text = page
+            return resp
+
+    summary = _run(monkeypatch, BlockPageSession([200]))
+    assert summary["limited_by"] == {"F5 BIG-IP ASM block page": 5}
+    assert summary["limited_from_request"] == 4
+
+
+def test_rate_limiter_headers_alone_are_not_detection(monkeypatch):
+    session = _FakeSession([200], headers=lambda n: {"X-RateLimit-Limit": "5000",
+                                                     "X-RateLimit-Remaining": str(5000 - n)})
+    summary = _run(monkeypatch, session)
+
+    assert summary["rate_limit_detected"] is False
+    assert summary["advertised_limits"]["x-ratelimit-remaining"] == {"first": "5000", "last": "4991"}
+
+
+@pytest.mark.parametrize("first", [403, 429, 503])
+def test_rate_limiter_stops_when_the_first_request_is_refused(monkeypatch, first):
+    session = _FakeSession([200], first=first)
+    summary = _run(monkeypatch, session)
+
+    assert summary["error"].startswith(f"The first request was already refused (HTTP {first})")
+    assert summary["requests_sent"] == 0
+    assert len(session.calls) == 1
+
+
+def test_rate_limiter_stops_when_the_first_request_fails(monkeypatch):
+    session = _FakeSession([200], first=requests.ConnectionError)
+    summary = _run(monkeypatch, session)
+
+    assert summary["error"].startswith("The first request failed")
+    assert len(session.calls) == 1
+
+
+def test_rate_limiter_tests_the_redirect_target_without_following_redirects(monkeypatch):
+    session = _FakeSession([200], first_url="https://www.example.com/home")
+    summary = _run(monkeypatch, session, rps=3)
+
+    assert summary["redirected"] is True
+    assert summary["tested_url"] == "https://www.example.com/home"
+    assert session.calls[1:] == [("GET", "https://www.example.com/home", False)] * 3
+
+
+def test_rate_limiter_reports_when_everything_failed(monkeypatch):
+    summary = _run(monkeypatch, _FakeSession([requests.ConnectionError]))
+
+    assert summary["all_failed"] is True
+    assert summary["rate_limit_detected"] is False
+
+
+def test_rate_limiter_reports_when_requests_start_failing(monkeypatch):
+    summary = _run(monkeypatch, _FakeSession([200] * 6 + [requests.ConnectionError] * 10))
+
+    assert summary["all_failed"] is False
+    assert summary["errors_from_request"] == 7
+
+
+def test_rate_limiter_stops_at_time_limit_even_if_target_is_slow(monkeypatch):
+    class SlowSession(_FakeSession):
+        def request(self, method, url, timeout=5, allow_redirects=True):
+            if not allow_redirects:
+                REAL_SLEEP(1.0)
+            return super().request(method, url, timeout, allow_redirects)
+
+    monkeypatch.setattr(rate_limiter, "MAX_RUNTIME_SECONDS", 1)
+    started = time.monotonic()
+    summary = _run(monkeypatch, SlowSession([200]), rps=20)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 1.6
+    assert summary["stopped_at_time_limit"] is True
+    assert summary["responses_received"] < summary["requests_sent"] <= summary["total_requests"]
+
+
+def test_rate_limiter_limited_run_resets_on_other_status(monkeypatch):
+    summary = _run(monkeypatch, _FakeSession([429, 429, 429, 429, 200]))
+
+    assert summary["stopped_after_rate_limiting"] is False
+    assert summary["requests_sent"] == 10
+
+
+def test_rate_limiter_reports_progress_and_prints_nothing(monkeypatch, capsys):
+    seen = []
+    _run(monkeypatch, _FakeSession([200]), rps=4,
+         on_progress=lambda sent, statuses: seen.append((sent, dict(statuses))))
+
+    assert seen and seen[-1] == (4, {"200": 4})
+    assert capsys.readouterr().out == ""
+
+
+def test_rate_limiter_keeps_to_the_schedule(monkeypatch):
+    monkeypatch.setattr(rate_limiter.time, "sleep", REAL_SLEEP)
+    summary = _run(monkeypatch, _FakeSession([200]), rps=50, window=1, concurrency=10)
+
+    assert 45 <= summary["throughput_rps"] <= 55
+
+
+def test_rate_limiter_stops_when_asked(monkeypatch):
+    session = _FakeSession([200])
+    asked = {"n": 0}
+
+    def should_stop():
+        asked["n"] += 1
+        return asked["n"] > 4
+
+    summary = _run(monkeypatch, session, rps=10, should_stop=should_stop)
+
+    assert summary["stopped_by_user"] is True
+    # At most the 4 scheduled before the stop; ones still queued are dropped, not sent.
+    assert 1 <= summary["requests_sent"] <= 4
+    assert len(session.calls) == 1 + summary["requests_sent"]
+
+
+def test_estimate_limit_reads_the_burst_and_retry_after():
+    from wafmap.rate_limiter import estimate_limit
+
+    limited = {"rate_limit_detected": True, "limited_from_request": 5, "limited_after_seconds": 0.46}
+    def with_retry(value):
+        return estimate_limit({**limited, "advertised_limits": {"retry-after": {"first": value, "last": value}}})
+
+    assert with_retry("10") == ("About 5 requests per 10 s (about 0.5 requests/s), "
+                                "if the limit resets in the 10 s the site's Retry-After gives")
+    assert "(about 1.7 requests/s)" in with_retry("3")
+    assert "(about 0.083 requests/s)" in with_retry("60")
+    # No Retry-After in seconds (missing, an HTTP date, or made up): no rate, only what was allowed.
+    no_rate = "At least 5 requests in 0.5 s were allowed; the rate can't be measured from one burst"
+    assert estimate_limit(limited) == no_rate
+    for odd in ("Wed, 21 Oct 2026 07:28:00 GMT", "\u00b2", "1e3", "99999999999", "-5", " 7 x", "0"):
+        assert with_retry(odd) == no_rate, odd
+    assert estimate_limit({"rate_limit_detected": False, "limited_from_request": None}) is None
+
+
+def test_estimate_note_is_hidden_once_the_run_was_already_slowest():
+    from wafmap.rate_limiter import ESTIMATE_NOTE, estimate_note
+
+    limited = {"rate_limit_detected": True, "limited_from_request": 5, "limited_after_seconds": 4.0,
+               "advertised_limits": {"retry-after": {"first": "10", "last": "6"}}}
+    assert estimate_note({**limited, "rps": 10}) == ESTIMATE_NOTE
+    assert estimate_note({**limited, "rps": 1}) is None  # already the slower run it would suggest
+    assert estimate_note({"rate_limit_detected": False, "rps": 10}) is None

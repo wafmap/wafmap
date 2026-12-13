@@ -1,0 +1,10 @@
+name: "Netlify"
+type: "cdn"
+patterns:
+  - header: "server"
+    contains: "Netlify"
+  - header: "Netlify-Vary"
+  - header: "X-NF-Request-ID"
+cname:
+  - "netlify.app"
+  - "netlify.com"

@@ -1,0 +1,7 @@
+name: "SonicWall"
+# Server banner fingerprint from wafw00f. A SonicWall appliance in front of a
+# site does not prove it filters web attacks, so it is not typed as a WAF.
+type: "other"
+patterns:
+  - header: "server"
+    contains: "sonicwall"

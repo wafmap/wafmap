@@ -1,0 +1,271 @@
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/dark/wafmap-logo.svg">
+    <img src="assets/light/wafmap-logo.svg" alt="wafmap" width="480">
+  </picture>
+</h1>
+
+[![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
+[![License: FSL-1.1-ALv2](https://img.shields.io/badge/license-FSL--1.1--ALv2-blue.svg)](https://fsl.software/)
+
+**Map the CDN, WAF and bot protection in front of a site.**
+
+wafmap tells you which vendors protect a website, which attack payloads get past its WAF, and whether it rate-limits traffic. Use it from the terminal or in your browser.
+
+- [How it works](#how-it-works)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [Commands](#commands)
+- [Web interface](#web-interface)
+- [Writing plugins](#writing-plugins)
+- [Development](#development)
+- [License](#license)
+
+> [!IMPORTANT]
+> `signatures`, `rate-limit` and `discover --probe` send attack strings or bursts of traffic. Only run them against sites you own or have written permission to test.
+
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/dark/how-it-works.svg">
+  <img src="assets/light/how-it-works.svg" alt="How wafmap works: discover names the vendors, signatures shows which attack payloads get past the WAF, rate-limit shows when the site starts limiting" width="880">
+</picture>
+
+## Install
+
+Requires Python 3.11 or later; 3.12 or newer is recommended. Tested on 3.11 to 3.14.
+
+```bash
+pipx install wafmap
+```
+
+No pipx? `pip install wafmap` works too, ideally inside a virtual environment.
+
+### Docker
+
+No Python needed. Each release is published to GitHub Container Registry, for Intel and ARM machines:
+
+```bash
+docker pull ghcr.io/wafmap/wafmap
+```
+
+Everything after the image name goes to `wafmap`:
+
+```bash
+docker run --rm -it ghcr.io/wafmap/wafmap discover example.com
+```
+
+To keep a report, mount a folder on `/work`. On Linux, also add `--user "$(id -u):$(id -g)"` so the container can write the file and it belongs to you:
+
+```bash
+docker run --rm -it -v "$PWD:/work" ghcr.io/wafmap/wafmap signatures example.com --html report.html
+```
+
+For the web interface, run `gui`, then open the address it prints. That address includes an access token, which is the login:
+
+```bash
+docker run --rm -it -p 127.0.0.1:8000:8000 ghcr.io/wafmap/wafmap gui
+```
+
+Keep the `127.0.0.1:` in `-p`, so only your own machine can reach the web UI.
+
+To build the image yourself, run `docker build -t wafmap .` in a clone of this repository, then use `wafmap` in place of `ghcr.io/wafmap/wafmap`.
+
+## Quick start
+
+```bash
+wafmap discover testme.wafmap.com             # which CDN, WAF and bot protection is in front
+wafmap discover testme.wafmap.com --probe     # ...and does a WAF block a test request?
+wafmap discover -i sites.txt --csv sites.csv  # the same for a list of sites, one row each
+wafmap signatures testme.wafmap.com           # which attack payloads get through
+wafmap rate-limit testme.wafmap.com --rps 20  # does the site rate-limit 20 requests per second?
+```
+
+Every command has a short alias: `d`, `sig` and `rl`.
+
+## Commands
+
+| Command | What it does | Requests sent |
+|---|---|---|
+| `discover` | Identifies vendors from response headers, cookies, DNS and IP ranges. Each vendor is graded *confirmed* or *possible*. | 1 (2 with `--probe`) |
+| `signatures` | Sends each attack payload and reports **blocked**, **got through** or **reached app** (the app returned an error, so it may be vulnerable). A connection the site closes without answering counts as blocked, since some WAFs block by dropping. If the site rate-limits and says how long to wait, wafmap waits and sends the payload again. | One per payload |
+| `rate-limit` | Sends requests at a fixed rate and reports when, if ever, the site starts limiting them, with an estimated limit such as "about 5 requests per 10 s". A run at `--rps 1` shows whether the site counts over a longer period. Capped at 50 per second and 60 seconds. | rps × window |
+
+<!-- vendors:start (generated from wafmap/plugins/detection; tests/test_discovery.py checks it) -->
+<details>
+<summary><b>Detected vendors (51)</b>: CDNs, WAFs, bot protection and other infrastructure</summary>
+
+| Type | Vendors |
+|---|---|
+| CDN / edge | Akamai, Alibaba Cloud CDN, AWS CloudFront, Azure Front Door, BunnyCDN, CacheFly, CDN77, ChinaCache, Cloudflare, DDoS-Guard, Fastly, Gcore, KeyCDN, Link11 Secure CDN, Netlify, Qrator Labs, QUIC.cloud, Tencent EdgeOne, Vercel |
+| WAF | Alibaba Cloud WAF, AWS WAF, Barracuda WAF, Comodo WAF, F5 BIG-IP ASM, Fortinet FortiWeb, Huawei Cloud WAF, Imperva, Link11 WAAP, ModSecurity, NetScaler Web App Firewall, NSFOCUS WAF, Oracle WAF, Radware, SiteLock, Sucuri, Wallarm, Wordfence |
+| Bot protection | Akamai Bot Manager, DataDome, HUMAN (PerimeterX), Kasada |
+| Other infrastructure | Amazon API Gateway, AWS Elastic Load Balancing, Azure Application Gateway, F5 BIG-IP, F5 Distributed Cloud, Fly.io, Google Cloud Load Balancing, NetScaler ADC, SonicWall, Varnish |
+
+Alibaba Cloud WAF, Imperva and Sucuri are cloud WAFs that are also the site's edge, so wafmap lists them under both.
+
+</details>
+<!-- vendors:end -->
+
+Useful options:
+
+| Option | Works with | Effect |
+|---|---|---|
+| `-v` | `discover`, `signatures` | Show the evidence or the HTTP status behind each result |
+| `-d` | `discover` | Show raw headers, cookies, DNS answers and the probe's response |
+| `-p` | `discover` | Send one test request to see whether a WAF blocks it |
+| `-i FILE` | `discover` | Check every site in FILE (one per line, `#` for comments, `-` for standard input), one row per site. Passive only, so no `--probe` |
+| `-u random` | `discover`, `signatures` | Send a real browser User-Agent instead of the default, which names wafmap and its version (`wafmap-1.0.0`) |
+| `--only SQL_Injection,XSS_INLINE` | `signatures` | Run only these attack categories |
+| `--delay 2` | `signatures` | Pause 2 s between payloads, for sites that rate-limit |
+| `--placement all` | `signatures` | Send each payload in the query string, a form body, a JSON body, a cookie and the Referer header (or a list such as `query,json`), and compare how much each one blocks. WAFs often check JSON bodies and cookies less closely |
+| `--rps 20 --window 10` | `rate-limit` | 20 requests per second for 10 seconds |
+| `-H 'Authorization: Bearer …'` | all | Add a header to every request (repeat for more), for pages behind a login |
+| `--cookie 'session=…; theme=dark'` | all | Send these cookies with every request |
+| `--proxy http://127.0.0.1:8080` | all | Send requests through an HTTP proxy such as Burp or ZAP |
+| `--json FILE`, `--html FILE` | all | Save the results as JSON or an HTML report |
+| `--csv FILE` | `discover` | Save one row per site as CSV, for spreadsheets |
+| `-y`, `--yes` | `signatures`, `rate-limit` | Skip the confirmation prompt (for scripts) |
+
+Run `wafmap COMMAND -h` for every option.
+
+Extra headers and cookies go only to the target's own host and port: a redirect or request anywhere else goes without them. Reports and exports list their names, never their values. The web UI has the same three fields under Request options. To see HTTPS traffic in an intercepting proxy, trust its certificate: `export REQUESTS_CA_BUNDLE=/path/to/proxy-ca.pem`. Inside Docker, `127.0.0.1` is the container itself: reach a proxy on your machine at `host.docker.internal`.
+
+### Checking coverage for recent CVEs
+
+`signatures` doesn't test CVEs that were disclosed recently and are still being exploited, such as PHP2Shell and NemesIIS: a test string a WAF would block for them is close to a working exploit. Check your WAF's own rules for them instead. As of December 2026:
+
+| Vulnerability | Where to check your WAF | The fix |
+|---|---|---|
+| PHP2Shell (CVE-2026-109618, CVE-2026-109619) | Cloudflare: the "PHP Remote Code Execution Attack (CVE-2026-109618, CVE-2026-109619)" rules in the Free and Managed Rulesets ([Cloudflare](https://blog.cloudflare.com/php-vulnerabilities-waf-protection/)). Other WAFs: the vendor's ruleset changelog or support. | Update PHP to 8.5.12, 8.4.27, 8.3.36 or 8.2.35 |
+| NemesIIS (CVE-2026-142748) | Akamai: rule 3000993 ([Akamai](https://www.akamai.com/blog/security-research/cve-2026-142748-unauthenticated-rce-nemesiis)). Azure WAF: the custom rule in Microsoft's advisory. Other WAFs: the vendor's ruleset changelog or support. | Install Microsoft's 8 December 2026 update. Classic ASP.NET on .NET Framework is affected, ASP.NET Core is not |
+
+A WAF rule only buys time until the server is patched. A blocked request doesn't show that the server is patched, or that it wasn't compromised before the rule arrived.
+
+## Web interface
+
+```bash
+wafmap-gui
+```
+
+It opens in your browser at `http://127.0.0.1:8000` and runs the same three commands. Long runs show their progress and can be stopped, and every result can be saved as HTML or JSON. It only listens on your own machine. The terminal prints its address and any errors or warnings; add `-v` to log every request. Signature and rate-limit runs need the authorisation box ticked each time; start it with `wafmap-gui --yes` to keep those boxes ticked between runs (the same as `-y` on the command line).
+
+## Writing plugins
+
+wafmap's knowledge lives in YAML files, so you can add a vendor or an attack category without touching Python.
+
+If wafmap misses a vendor and you'd rather not write the plugin, [report it](https://github.com/wafmap/wafmap/issues/new?template=missing-vendor.yml). Include the output of `wafmap discover <site> -v -d` and a source for the signal that identifies the vendor.
+
+| Plugin | Folder | Purpose |
+|---|---|---|
+| Detection | `wafmap/plugins/detection/` | Recognise a CDN, WAF or bot-protection vendor |
+| Attack | `wafmap/plugins/attacks/` | A category of payloads for `signatures` |
+
+### Detection plugin
+
+One file per vendor. This example is illustrative, not a real vendor:
+
+```yaml
+name: "Example Edge"
+type: "cdn"                       # cdn, waf, bot or other
+patterns:                         # response headers
+  - header: "x-example-edge"      # header is present
+  - header: "server"
+    contains: "ExampleEdge"       # header value contains this text
+  - header: "x-cache"
+    contains: "example"
+    weight: weak                  # generic signal: not enough on its own
+cookies:
+  - "exedge_*"                    # Set-Cookie name; * matches a prefix
+cname:
+  - "example-edge.net"            # DNS CNAME ends with this
+block_page:                       # how the vendor's block page looks
+  status: [403]
+  body:
+    - "Request blocked by Example Edge"
+  body_regex:                     # for IDs with a vendor-specific shape
+    - "Incident #[0-9a-f]{8}-[0-9a-f]{4}"
+```
+
+- **Cite your sources.** Use signals from the vendor's documentation or well-known fingerprints, and note where each one comes from. Leave a signal out rather than guess.
+- **Mark generic signals `weight: weak`.** A vendor is *confirmed* by one strong signal or two different weak ones.
+- **Pick the right `type`.** A CDN is never reported as a WAF unless its block page is seen. A cloud WAF that is also the site's edge network, proxying and caching every request (as Imperva and Sucuri do), keeps `type: "waf"` and adds `edge: true`, so it shows under both CDN and WAF.
+
+### Attack plugin
+
+One file per category. Each payload needs a unique `id`:
+
+```yaml
+name: Example_Category
+description: What this category tests
+cwe: "Example weakness (CWE-000)"
+mitre_ttps:
+  - "T1190: Exploit Public-Facing Application"
+request:
+  param: "q"                      # query parameter (default "q"),
+                                  # or header: User-Agent, location: path, method: POST
+match_criteria:
+  error_signatures:               # app error text: the payload reached the app
+    - "<error message the app prints>"
+payloads:
+  - id: first_case
+    payload: "<test string>"
+    description: What this payload checks
+```
+
+Only add strings a WAF signature should block, not ordinary paths or requests.
+
+wafmap leaves out test strings for recently disclosed CVEs that are still being exploited: a string a WAF would block for them is close to a working exploit. Such a CVE is added once its vendor publishes a test request that triggers the rule without exploiting anything, or once it is old, patched and its test strings are widely published, as with Log4Shell. Until then, [check your WAF's own rules](#checking-coverage-for-recent-cves).
+
+### Test your plugin
+
+With a [development setup](#development):
+
+```bash
+pytest -q                                              # checks every bundled plugin
+wafmap discover <a site that uses the vendor> -v        # detection plugins
+wafmap signatures <your test site> --only Example_Category   # attack plugins
+```
+
+Test attack plugins only against a site you are authorised to test, such as your own lab.
+
+### Get it added
+
+wafmap doesn't accept pull requests for now. To get a vendor or attack category added, open an issue:
+
+- **A vendor:** use the [missing vendor form](https://github.com/wafmap/wafmap/issues/new?template=missing-vendor.yml).
+- **An attack category:** open an issue that names it and links public sources for its payloads.
+
+Describe the signals or payloads and where they come from, plus the output of your test, rather than pasting your plugin file. The maintainer writes the plugin from that.
+
+## Development
+
+```bash
+git clone https://github.com/wafmap/wafmap.git
+cd wafmap
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -U pip  # editable installs need pip 21.3 or later
+pip install -r requirements.txt  # wafmap in editable mode, plus pytest
+pytest -q
+```
+
+To report a bug or suggest a change, open an issue first.
+
+## Troubleshooting
+
+| Problem | Fix |
+|---|---|
+| `command not found: wafmap` | Activate the virtual environment you installed it into, or install it with `pipx`. |
+| The first request is already blocked | The site may block non-browser clients: add `-u random`. |
+| SSL or connection errors | Check the URL, your DNS and any proxy or firewall between you and the site. With `--proxy`, set `REQUESTS_CA_BUNDLE` to the proxy's CA certificate. |
+
+## License
+
+wafmap is licensed under the [Functional Source License, Version 1.1, ALv2 Future License](https://fsl.software/) (FSL-1.1-ALv2). See [LICENSE](LICENSE).
+
+- **Free to use** for anything except a competing product: inside your company, for research and education, and in professional services for your clients, such as security assessments.
+- **Not allowed:** offering wafmap, or something built from it, as a commercial product or service that does what wafmap does.
+- **Becomes Apache-2.0:** each version can also be used under the Apache License 2.0 two years after its release.
+
+Version 1.0.0rc1 was published under GNU GPL v3 and stays under that licence.

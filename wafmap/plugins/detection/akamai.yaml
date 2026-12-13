@@ -1,0 +1,43 @@
+name: "Akamai"
+type: "cdn"
+patterns:
+  - header: "server"
+    contains: "AkamaiGHost"
+  - header: "server"
+    contains: "AkamaiNetStorage"
+  - header: "server-timing"
+    contains: "ak_p"
+  # Pragma debug headers, e.g. X-Akamai-Request-ID.
+  - header: "x-akamai-"
+  - header: "akamai-grn"
+  # Cache-Status style header Akamai adds when "Akamai-Cache-Status" is enabled on the property.
+  - header: "akamai-cache-status"
+cookies:
+  # Stickiness cookies of the Application Load Balancer and Phased Release Cloudlets, set at the Akamai
+  # edge (https://techdocs.akamai.com/cloudlets/docs/what-app-load-balancer). Seen live as akaalb_prod_dual
+  # and akacd_usbeta on sites whose CNAME ends in akamaiedge.net (lowes.com, att.com, homedepot.com).
+  - "akaalb_*"
+  - "akacd_*"
+cname:
+  - "akamaiedge.net"
+  - "edgekey.net"
+  - "edgesuite.net"
+  - "akamai.net"
+  - "akamaized.net"
+  - "akamaihd.net"
+block_page:
+  status: [403]
+  headers:
+    # Akamai only sends this Server value on responses its edge generates itself,
+    # so a 403 carrying it is an edge deny (custom deny pages included), not the origin.
+    - header: "server"
+      contains: "AkamaiGHost"
+  body:
+    # Reference link on Akamai's default "Access Denied" page.
+    - "errors.edgesuite.net"
+  body_regex:
+    # The reference string Akamai prints on every error its edge generates, branded deny pages included
+    # (those need not carry Server: AkamaiGHost): "Reference #18.4f1d2c17.1700000000.1a2b3c4d". Its shape
+    # is the one Edge Diagnostics' Translate Error String takes ("#9.6f64d440.1318965461.2f2b078"):
+    # https://techdocs.akamai.com/edge-diagnostics/docs/translate-error-string
+    - "Reference #\\d+\\.[0-9a-f]+\\.\\d{10}\\.[0-9a-f]+"

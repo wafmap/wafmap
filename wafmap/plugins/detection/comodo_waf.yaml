@@ -1,0 +1,6 @@
+name: "Comodo WAF"
+# Comodo cWatch; server banner fingerprint from wafw00f.
+type: "waf"
+patterns:
+  - header: "server"
+    contains: "protected by comodo waf"

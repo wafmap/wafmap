@@ -1,0 +1,308 @@
+import pytest
+from click.testing import CliRunner
+
+from wafmap.discovery import DnsResult
+
+from importlib import metadata
+
+
+def _import_cli(monkeypatch):
+    """Import cli module with patched metadata.version"""
+    monkeypatch.setattr(metadata, "version", lambda name: "0.0.0")
+    from wafmap.cli import normalize_url
+    return normalize_url
+
+
+def test_normalize_url_scheme_added(monkeypatch):
+    normalize_url = _import_cli(monkeypatch)
+    assert normalize_url("example.com") == "https://example.com"
+
+
+def test_normalize_url_preserves_scheme(monkeypatch):
+    normalize_url = _import_cli(monkeypatch)
+    assert normalize_url("http://example.com") == "http://example.com"
+
+
+def _import_cli_module(monkeypatch):
+    monkeypatch.setattr(metadata, "version", lambda name: "0.0.0")
+    import wafmap.cli as cli_module
+    return cli_module
+
+
+def test_help_includes_banner(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    runner = CliRunner()
+
+    result = runner.invoke(cli_module.cli, ["--help"])
+
+    assert result.exit_code == 0
+    assert cli_module.WAFMAP_BANNER.splitlines()[0] in result.output
+    assert "Usage  cli COMMAND URL [OPTIONS]" in result.output
+    # Commands in workflow order, each with its short alias.
+    section = result.output.split("\nCommands\n")[1].split("\nExamples\n")[0]
+    commands = [line.split(",")[0].strip() for line in section.splitlines() if line.strip()]
+    assert commands == ["discover", "signatures", "rate-limit"]
+    assert "discover, d " in result.output and "signatures, sig " in result.output and "rate-limit, rl " in result.output
+    assert "wafmap discover testme.wafmap.com --probe" in result.output
+    assert "authorised to test" in result.output
+    assert "wafmap COMMAND -h" in result.output
+    assert "\x1b[" not in result.output  # No colour codes when output is not a terminal.
+
+
+def test_help_is_coloured_on_a_terminal_unless_no_color(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    coloured = CliRunner().invoke(cli_module.cli, ["--help"], color=True).output
+    assert "\x1b[1mUsage\x1b[0m" in coloured
+    assert "\x1b[33m" in coloured  # Authorisation note in yellow.
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert "\x1b[" not in CliRunner().invoke(cli_module.cli, ["--help"], color=True).output
+
+
+def test_command_help_shows_banner_once_and_url_before_options(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    result = CliRunner().invoke(cli_module.cli, ["discover", "-h"])
+
+    assert result.exit_code == 0
+    assert result.output.count("Map the CDN, WAF and bot protection") == 1
+    assert "Usage  cli discover (URL | -i FILE) [OPTIONS]" in result.output
+    assert "\nOptions\n" in result.output
+
+
+def test_command_execution_includes_banner(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    monkeypatch.setattr(cli_module, "load_attack_plugins", lambda: [])
+
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, ["signatures", "https://example.com"])
+
+    assert result.exit_code == 0
+    assert "wafmap 0.0.0\nMap the CDN, WAF and bot protection in front of a site.\n" in result.output
+    assert "=====" not in result.output
+    assert "No matching attack plugins found" in result.output
+
+
+def test_help_excludes_http2_and_ja4_commands(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    runner = CliRunner()
+
+    result = runner.invoke(cli_module.cli, ["--help"])
+
+    assert result.exit_code == 0
+    assert "http2" not in result.output
+    assert "ja4" not in result.output
+
+
+def test_short_alias_d_maps_to_discover(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    captured = {}
+
+    def fake_run_discovery(url, session=None, timeout=5, probe=False):
+        captured["url"] = url
+        captured["probe"] = probe
+        return cli_module.Discovery(
+            target=url,
+            http=None,
+            dns=DnsResult(cnames=["x.cdn.cloudflare.net"], addresses=["104.16.1.1"]),
+            evidence={
+                "Cloudflare": {"type": "cdn", "header": "CNAME", "value": "x.cdn.cloudflare.net", "confidence": "confirmed"},
+                "Varnish": {"header": "X-Varnish", "value": "1", "confidence": "possible"},
+            },
+            error="connect timeout",
+        )
+
+    monkeypatch.setattr(cli_module, "run_discovery", fake_run_discovery)
+
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, ["d", "example.com"])
+
+    assert result.exit_code == 0
+    assert captured["url"] == "https://example.com"
+    assert captured["probe"] is False
+    lines = result.output.splitlines()
+    assert any(l.split() == ["CDN", "/", "edge", "Cloudflare"] for l in lines)
+    assert any(l.strip().startswith("Other") and "Varnish possible, weak evidence only" in l for l in lines)
+    assert "Not run. Add --probe" in result.output
+    assert "Warning: Results below come from DNS and IP evidence only." in result.output
+
+
+def test_short_alias_sig_maps_to_signatures(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    monkeypatch.setattr(cli_module, "load_attack_plugins", lambda: [])
+
+    runner = CliRunner()
+    result = runner.invoke(cli_module.cli, ["sig", "https://example.com"])
+
+    assert result.exit_code == 0
+    assert "No matching attack plugins found" in result.output
+
+
+def test_short_alias_rl_maps_to_rate_limit(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    captured = {}
+
+    def fake_test_rate_limiter(**kwargs):
+        captured.update(kwargs)
+        return {"statuses": {}, "rate_limit_detected": False}
+
+    monkeypatch.setattr(cli_module, "test_rate_limiter", fake_test_rate_limiter)
+
+    runner = CliRunner()
+    result = runner.invoke(
+        cli_module.cli, ["rl", "example.com", "--rps", "2", "--window", "1", "--yes"]
+    )
+
+    assert result.exit_code == 0
+    assert captured["url"] == "https://example.com"
+    assert captured["rps"] == 2
+    assert captured["window"] == 1
+
+
+def test_discover_dns_failure_prints_plain_error(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    raw = "HTTPSConnectionPool(host='nope.example', port=443): Max retries exceeded (NameResolutionError)"
+    monkeypatch.setattr(cli_module, "run_discovery", lambda url, session=None, timeout=5, probe=False:
+                        cli_module.Discovery(target=url, http=None, dns=DnsResult(), evidence={},
+                                             error="nope.example was not found in DNS. Check the hostname for typos.",
+                                             error_detail=raw))
+
+    result = CliRunner().invoke(cli_module.cli, ["discover", "nope.example"])
+    debug = CliRunner().invoke(cli_module.cli, ["discover", "nope.example", "--debug"])
+
+    assert "Error: nope.example was not found in DNS. Check the hostname for typos." in result.output
+    assert "HTTPSConnectionPool" not in result.output
+    assert "Request error" in debug.output and "NameResolutionError" in debug.output
+
+
+def test_cli_default_user_agent_is_wafmap_with_the_version():
+    import wafmap
+    from wafmap import cli as cli_module
+
+    assert cli_module.get_user_agent(None) == f"wafmap-{wafmap.__version__}"
+
+
+def _list_discovery(cli_module, monkeypatch, seen=None):
+    """run_discovery stub: a.test is Cloudflare + AWS WAF, b.test shows nothing, c.test doesn't answer."""
+    from wafmap.discovery import FetchResult
+
+    def fake(url, session=None, timeout=5, probe=False):
+        if seen is not None:
+            seen.append((url, probe, session.headers.get("User-Agent")))
+        host = url.split("//", 1)[1].split("/", 1)[0]
+        if host == "c.test":
+            return cli_module.Discovery(target=url, http=None, dns=DnsResult(), evidence={},
+                                        error="c.test did not answer within 5 s.")
+        evidence = {"Cloudflare": {"type": "cdn", "confidence": "confirmed", "items": []},
+                    "AWS WAF": {"type": "waf", "confidence": "confirmed", "items": []}} if host == "a.test" else {}
+        return cli_module.Discovery(target=url, http=FetchResult(url=url, status_code=200, headers={}),
+                                    dns=DnsResult(), evidence=evidence)
+    monkeypatch.setattr(cli_module, "run_discovery", fake)
+
+
+def test_discover_list_checks_every_site_once_and_saves_csv_and_json(monkeypatch, tmp_path):
+    import csv
+    import json
+
+    cli_module = _import_cli_module(monkeypatch)
+    seen = []
+    _list_discovery(cli_module, monkeypatch, seen)
+    targets = tmp_path / "targets.txt"
+    targets.write_text("# my sites\na.test\n\nhttps://b.test\nc.test\na.test\n", encoding="utf-8")
+    out_csv, out_json = tmp_path / "out.csv", tmp_path / "out.json"
+
+    result = CliRunner().invoke(cli_module.cli, ["discover", "-i", str(targets), "--csv", str(out_csv),
+                                                 "--json", str(out_json)])
+
+    assert result.exit_code == 0, result.output
+    assert sorted(url for url, _, _ in seen) == ["https://a.test", "https://b.test", "https://c.test"]
+    assert all(probe is False for _, probe, _ in seen)
+    assert all(ua and ua.startswith("wafmap-") for _, _, ua in seen)
+    assert "Cloudflare" in result.output and "AWS WAF" in result.output and "no answer" in result.output
+    assert "No vendor seen" in result.output
+
+    rows = list(csv.DictReader(out_csv.open(encoding="utf-8")))
+    assert [r["target"] for r in rows] == ["https://a.test", "https://b.test", "https://c.test"]  # input order
+    assert rows[0]["cdn"] == "Cloudflare" and rows[0]["waf"] == "AWS WAF" and rows[0]["status_code"] == "200"
+    assert rows[2]["status_code"] == "" and "did not answer" in rows[2]["error"]
+    data = json.loads(out_json.read_text(encoding="utf-8"))
+    assert data["mode"] == "list" and data["targets"] == 3 and len(data["results"]) == 3
+
+
+def test_discover_list_reads_standard_input(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    seen = []
+    _list_discovery(cli_module, monkeypatch, seen)
+    result = CliRunner().invoke(cli_module.cli, ["discover", "-i", "-"], input="b.test\n")
+    assert result.exit_code == 0, result.output
+    assert [url for url, _, _ in seen] == ["https://b.test"]
+
+
+@pytest.mark.parametrize("args, message", [
+    (["discover"], "Give a URL to check, or a file of targets with -i"),
+    (["discover", "a.test", "-i", "LIST"], "not both"),
+    (["discover", "-i", "LIST", "--probe"], "--probe sends attack strings"),
+    (["discover", "-i", "LIST", "--html", "r.html"], "An HTML report covers one site"),
+    (["discover", "-i", "LIST", "-v"], "-v and -d show one site's evidence"),
+])
+def test_discover_list_refuses_what_it_cant_do(monkeypatch, tmp_path, args, message):
+    cli_module = _import_cli_module(monkeypatch)
+    _list_discovery(cli_module, monkeypatch, [])
+    (tmp_path / "LIST").write_text("a.test\n", encoding="utf-8")
+    result = CliRunner().invoke(cli_module.cli, [str(tmp_path / "LIST") if a == "LIST" else a for a in args])
+    assert result.exit_code == 2 and message in result.output
+
+
+@pytest.mark.parametrize("content, message", [
+    ("# nothing\n\n", "lists no targets"),
+    ("a.test b.test\n", "isn't a single URL or host name"),
+    ("https://\n", "has no host name"),
+])
+def test_discover_list_reports_bad_lines(monkeypatch, tmp_path, content, message):
+    cli_module = _import_cli_module(monkeypatch)
+    _list_discovery(cli_module, monkeypatch, [])
+    (tmp_path / "t.txt").write_text(content, encoding="utf-8")
+    result = CliRunner().invoke(cli_module.cli, ["discover", "-i", str(tmp_path / "t.txt")])
+    assert result.exit_code == 2 and message in result.output
+
+
+def test_discover_csv_cells_cant_start_a_formula(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    assert cli_module._csv_cell("=HYPERLINK(1)") == "'=HYPERLINK(1)"
+    assert cli_module._csv_cell("Cloudflare") == "Cloudflare" and cli_module._csv_cell(None) == ""
+
+
+def test_discover_one_site_can_save_csv(monkeypatch, tmp_path):
+    import csv
+
+    cli_module = _import_cli_module(monkeypatch)
+    _list_discovery(cli_module, monkeypatch, [])
+    out = tmp_path / "one.csv"
+    result = CliRunner().invoke(cli_module.cli, ["discover", "a.test", "--csv", str(out)])
+    assert result.exit_code == 0, result.output
+    rows = list(csv.DictReader(out.open(encoding="utf-8")))
+    assert len(rows) == 1 and rows[0]["cdn"] == "Cloudflare"
+
+
+def test_signatures_placement_option(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    monkeypatch.setattr(cli_module, "load_attack_plugins", lambda: [
+        {"name": "SQL_Injection", "payloads": [{"id": "a", "payload": "' OR 1=1"}]}])
+    seen = {}
+
+    def fake_run(url, plugins, session, timeout, on_progress=None, delay=0, on_wait=None, placements=None):
+        seen["placements"] = placements
+        rows = [{"category": "SQL_Injection", "cwe": "N/A", "id": "a", "payload_display": "' OR 1=1",
+                 "payload_raw": "' OR 1=1", "status": s, "http_code": c, "reason": f"HTTP {c}", "vendor": None,
+                 "reached_app": False, "dropped": False, "placement": p}
+                for p, s, c in (("query", "BLOCKED", 403), ("json", "PASSED", 200))]
+        return {"baseline": {"status_code": 200, "blocked": False, "error": None}, "rows": rows, "stopped": None,
+                "planned": 2, "delay": 0, "waits": 0, "waited_seconds": 0, "placements": placements,
+                "skipped_placements": {"form": "its normal request was already refused (HTTP 403)"}}
+    monkeypatch.setattr(cli_module.sigtest, "run_signature_test", fake_run)
+
+    result = CliRunner().invoke(cli_module.cli, ["signatures", "site.test", "--placement", "json,query,form", "-y"])
+    assert result.exit_code == 0, result.output
+    assert seen["placements"] == ["query", "form", "json"]
+    assert "By placement" in result.output and "JSON body" in result.output and "skipped" in result.output
+    bad = CliRunner().invoke(cli_module.cli, ["signatures", "site.test", "--placement", "body", "-y"])
+    assert bad.exit_code == 2 and "Unknown placement: body" in bad.output

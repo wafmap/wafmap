@@ -1,0 +1,11 @@
+name: "Radware"
+# Radware AppWall / Cloud WAF; fingerprints from wafw00f.
+type: "waf"
+patterns:
+  - header: "x-sl-compstate"
+block_page:
+  # Radware's "Unauthorized Request Blocked" page is served with HTTP 403 (wafw00f's radware.py).
+  status: [403]
+  body:
+    - "CloudWebSec.radware.com"
+    - "<title>Unauthorized Request Blocked"

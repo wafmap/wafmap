@@ -1,0 +1,8 @@
+name: "Fly.io"
+type: "other"
+patterns:
+  - header: "fly-request-id"
+  - header: "server"
+    regex: "^fly/"
+cname:
+  - "fly.dev"

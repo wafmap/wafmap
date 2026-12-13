@@ -1,0 +1,29 @@
+name: "Cloudflare"
+type: "cdn"
+patterns:
+  - header: "server"
+    contains: "cloudflare"
+  - header: "cf-ray"
+  - header: "cf-cache-status"
+  - header: "cf-mitigated"
+cookies:
+  - "__cf_bm"
+  - "cf_clearance"
+  - "__cflb"
+  - "__cfruid"
+cname:
+  - "cdn.cloudflare.net"
+  # Registered to and served by Cloudflare (WHOIS registrar and nameservers).
+  - "pacloudflare.com"
+block_page:
+  # Status is required: normal 200 pages can embed /cdn-cgi/challenge-platform/.
+  # Not 429: that is Cloudflare's rate-limit page (error 1015, "You are being rate limited"), which
+  # carries the same cf-error-details markup. It means rate limiting, not a WAF block.
+  status: [403, 503]
+  headers:
+    - header: "cf-mitigated"
+  body:
+    - "Attention Required! | Cloudflare"
+    - "Sorry, you have been blocked"
+    - "cf-error-details"
+    - "<title>Just a moment...</title>"

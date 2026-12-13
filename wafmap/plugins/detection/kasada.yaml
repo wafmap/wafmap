@@ -1,0 +1,14 @@
+name: "Kasada"
+type: "bot"
+# Kasada doesn't publish its documentation, so these come from fingerprint sources:
+patterns:
+  # Internet Archive's Heritrix crawler detects Kasada blocks by this header (BotBlockDetector.java).
+  - header: "x-kpsdk-ct"
+cookies:
+  # Wappalyzer definitions (github.com/enthec/webappanalyzer, src/technologies/k.json).
+  - "KP_UIDz"
+block_page:
+  # Heritrix: a 429 carrying x-kpsdk-ct. Kasada's block responses have no body.
+  status: [429]
+  headers:
+    - header: "x-kpsdk-ct"

@@ -1,0 +1,242 @@
+"""Extra headers, cookies and proxy (-H, --cookie, --proxy and the web UI's Request options)."""
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+import requests
+from click.testing import CliRunner
+
+from wafmap import signature_tests as sigtest
+from wafmap.discovery import describe_request_error
+from wafmap.gui import create_app, page_html, run_discover
+from wafmap.request_options import RequestOptionError, build, parse_proxy, proxy_address
+
+
+# ---- parsing and checks ------------------------------------------------------------------------
+
+def test_headers_and_cookies_are_parsed():
+    options = build(["Authorization: Bearer abc", "X-Api-Key:  k1 "], "session=s1; theme=dark")
+    assert options.headers == {"Authorization": "Bearer abc", "X-Api-Key": "k1"}
+    assert options.cookies == {"session": "s1", "theme": "dark"}
+
+
+def test_headers_from_a_text_box_are_one_per_line():
+    options = build("X-One: 1\n\nX-Two: 2\n")
+    assert options.headers == {"X-One": "1", "X-Two": "2"}
+
+
+def test_a_cookie_header_counts_as_the_cookie_option():
+    options = build(["Cookie: session=s1; theme=dark"])
+    assert options.headers == {} and options.cookies == {"session": "s1", "theme": "dark"}
+    with pytest.raises(RequestOptionError, match="Give cookies once"):
+        build(["Cookie: a=1"], "b=2")
+
+
+@pytest.mark.parametrize("headers, message", [
+    (["X-Evil: a\r\nX-Injected: b"], "line breaks"),
+    (["X-Evil: a\x00b"], "control characters"),
+    (["Bad Name: x"], "not a valid header name"),
+    (["no colon here"], 'Write each extra header as "Name: value"'),
+    (["Content-Length: 5"], "sets Content-Length itself"),
+    (["Transfer-Encoding: chunked"], "sets Transfer-Encoding itself"),
+    (["X-A: 1", "x-a: 2"], "given twice"),
+    ([f"X-{i}: v" for i in range(31)], "At most 30"),
+])
+def test_bad_headers_are_refused(headers, message):
+    with pytest.raises(RequestOptionError, match=message):
+        build(headers)
+
+
+def test_the_user_agent_has_its_own_option():
+    with pytest.raises(RequestOptionError, match="use -u"):
+        build(["User-Agent: x"], user_agent_hint="Set it with -u, use -u")
+
+
+@pytest.mark.parametrize("cookie", ["no-equals-sign", "bad name=1", "a=1\r\nX-Injected: b", "a=1; a=2"])
+def test_bad_cookies_are_refused(cookie):
+    with pytest.raises(RequestOptionError):
+        build(cookie=cookie)
+
+
+def test_proxy_addresses():
+    assert parse_proxy("127.0.0.1:8080") == "http://127.0.0.1:8080"
+    assert parse_proxy("https://proxy.example:3128/") == "https://proxy.example:3128/"
+    assert parse_proxy("") is None
+    for bad in ("socks5://127.0.0.1:1080", "http://127.0.0.1:99999", "http://", "http://a b:1", "http://p:1/path"):
+        with pytest.raises(RequestOptionError):
+            parse_proxy(bad)
+    assert proxy_address("http://user:secret@proxy.example:8080") == "http://proxy.example:8080"
+
+
+def test_reports_get_names_never_values():
+    shown = build(["X-Api-Key: secret-key"], "session=secret-cookie", "http://u:secret-pass@127.0.0.1:8080").describe()
+    assert shown == {"extra_headers": ["X-Api-Key"], "cookies": ["session"], "proxy": "http://127.0.0.1:8080"}
+    assert "secret" not in json.dumps(shown)
+    assert build().describe() == {}
+
+
+def test_a_failing_proxy_is_an_error_not_a_block():
+    exc = requests.exceptions.ProxyError("Unable to connect to proxy")
+    assert sigtest.classify_no_response(exc, 5)["status"] == sigtest.ERROR
+    assert "proxy" in describe_request_error(exc, "https://example.com", 5).lower()
+    reset = requests.ConnectionError("Connection reset by peer")
+    assert sigtest.classify_no_response(reset, 5)["status"] == sigtest.BLOCKED  # unchanged without a proxy
+
+
+# ---- real requests -----------------------------------------------------------------------------
+
+class _Recorder(BaseHTTPRequestHandler):
+    """A tiny site (and, given an absolute URL, a tiny proxy) that records what it receives."""
+    seen = []
+
+    def do_GET(self):
+        self.seen.append({"path": self.path, "host": self.headers.get("Host"), "headers": dict(self.headers)})
+        port = self.server.server_address[1]
+        if self.path.startswith("/same"):
+            self.send_response(302)
+            self.send_header("Location", "/")
+        elif self.path.startswith("/other"):
+            self.send_response(302)  # same server, another host name
+            self.send_header("Location", f"http://localhost:{port}/")
+        else:
+            self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"ok")
+
+    def log_message(self, *args):
+        pass
+
+
+@pytest.fixture
+def site():
+    _Recorder.seen = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Recorder)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", _Recorder.seen
+    server.shutdown()
+
+
+def _session(options, url):
+    session = requests.Session()
+    options.apply(session, url)
+    return session
+
+
+def test_headers_and_cookies_reach_the_target(site):
+    url, seen = site
+    _session(build(["X-Api-Key: k1"], "session=s1; theme=dark"), url).get(url + "/", timeout=5)
+    assert seen[0]["headers"]["X-Api-Key"] == "k1"
+    assert seen[0]["headers"]["Cookie"] == "session=s1; theme=dark"
+
+
+def test_a_redirect_on_the_same_host_keeps_them(site):
+    url, seen = site
+    _session(build(["X-Api-Key: k1"], "session=s1"), url).get(url + "/same", timeout=5)
+    assert [s["path"] for s in seen] == ["/same", "/"]
+    assert seen[1]["headers"].get("X-Api-Key") == "k1" and seen[1]["headers"].get("Cookie") == "session=s1"
+
+
+def test_a_redirect_to_another_host_drops_them(site):
+    url, seen = site
+    _session(build(["X-Api-Key: k1", "Authorization: Bearer t"], "session=s1"), url).get(url + "/other", timeout=5)
+    assert [s["host"].split(":")[0] for s in seen] == ["127.0.0.1", "localhost"]
+    for name in ("X-Api-Key", "Authorization", "Cookie"):
+        assert name in seen[0]["headers"] and name not in seen[1]["headers"]
+
+
+@pytest.fixture
+def other_site():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Recorder)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+def test_a_later_request_to_another_host_or_port_goes_without_them(site, other_site):
+    # Not a redirect: the rate-limit burst, for one, goes straight to a final URL that can be elsewhere.
+    url, seen = site
+    session = _session(build(["X-Api-Key: k1"], "session=s1"), url)
+    session.get(url.replace("127.0.0.1", "localhost") + "/", timeout=5)  # same port, another host name
+    session.get(other_site + "/", timeout=5)  # same host, another port
+    session.get(url + "/", timeout=5)  # the target again
+    assert [("X-Api-Key" in s["headers"], "Cookie" in s["headers"]) for s in seen] == [
+        (False, False), (False, False), (True, True)]
+
+
+def test_cookies_the_site_sets_are_kept_alongside(site):
+    url, seen = site
+    session = _session(build(cookie="session=s1"), url)
+    session.cookies.set("theme", "dark", domain="127.0.0.1", path="/")
+    session.cookies.set("session", "from-site", domain="127.0.0.1", path="/")
+    session.get(url + "/", timeout=5)
+    assert seen[0]["headers"]["Cookie"] == "session=s1; theme=dark"
+
+
+def test_the_proxy_option_beats_proxies_from_the_environment(site, monkeypatch):
+    proxy, seen = site
+    for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")  # nothing listens there
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")
+    target = "http://wafmap-target.invalid/page"
+    response = _session(build(proxy=proxy), target).get(target, timeout=5)
+    assert response.status_code == 200
+    assert seen[0]["path"] == target  # a proxy gets the absolute URL
+
+
+def _cli():
+    # Imported late: tests/test_cli.py imports the CLI itself, with a fake version, for its banner tests.
+    from wafmap.cli import cli
+    return cli
+
+
+def test_cli_discover_sends_them_and_shows_only_names(site, tmp_path):
+    cli = _cli()
+    url, seen = site
+    out = tmp_path / "result.json"
+    result = CliRunner().invoke(cli, ["discover", url, "-H", "X-Api-Key: secret-key",
+                                      "--cookie", "session=secret-cookie", "--json", str(out)])
+    assert result.exit_code == 0, result.output
+    assert seen[0]["headers"]["X-Api-Key"] == "secret-key"
+    assert seen[0]["headers"]["Cookie"] == "session=secret-cookie"
+    assert "X-Api-Key" in result.output and "secret" not in result.output
+    saved = out.read_text(encoding="utf-8")
+    assert json.loads(saved)["extra_headers"] == ["X-Api-Key"] and "secret" not in saved
+
+
+def test_cli_refuses_bad_options_before_sending_anything(site):
+    cli = _cli()
+    url, seen = site
+    result = CliRunner().invoke(cli, ["discover", url, "-H", "Content-Length: 1"])
+    assert result.exit_code == 2 and "sets Content-Length itself" in result.output
+    result = CliRunner().invoke(cli, ["rate-limit", url, "-y", "-H", "User-Agent: x"])
+    assert result.exit_code == 2 and "always sends the User-Agent" in result.output
+    assert seen == []
+
+
+def test_web_ui_has_the_fields_and_checks_them(site):
+    page = page_html()
+    for prefix in ("discover", "test", "rate"):
+        for field in ("headers", "cookie", "proxy"):
+            assert f'id="{prefix}-{field}"' in page
+    assert "{{REQUEST_FIELDS" not in page
+
+    url, seen = site
+    client = create_app().test_client()
+    response = client.post("/api/discover", json={"url": url, "headers": "X-Evil: a\x01b"})
+    assert response.status_code == 400 and "control characters" in response.get_json()["error"]
+    response = client.post("/api/discover", json={"url": url, "headers": ["X-Evil: a\r\nX-Injected: b"]})
+    assert response.status_code == 400 and "line breaks" in response.get_json()["error"]
+    response = client.post("/api/discover", json={"url": url, "proxy": {"not": "text"}})
+    assert response.status_code == 400
+    assert seen == []
+
+
+def test_web_ui_discover_sends_them_and_returns_only_names(site):
+    url, seen = site
+    data = run_discover({"url": url, "headers": "X-Api-Key: secret-key", "cookie": "session=secret-cookie"})
+    assert seen[0]["headers"]["X-Api-Key"] == "secret-key"
+    assert data["extra_headers"] == ["X-Api-Key"] and data["cookies"] == ["session"]
+    assert "secret" not in json.dumps(data, default=str)

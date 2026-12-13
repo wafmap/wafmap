@@ -1,0 +1,16 @@
+name: "Qrator Labs"
+# DDoS-mitigation reverse proxy with an optional WAF, like DDoS-Guard; a WAF is not assumed.
+type: "cdn"
+patterns:
+  # Qrator's filtering nodes answer with their own Server header (seen live on qrator.net).
+  - header: "server"
+    regex: "^qrator$"
+cookies:
+  # Set by Qrator's JavaScript challenge; the challenge itself loads /__qrator/qauth.js.
+  - "qrator_jsr"
+  - "qrator_ssid*"
+block_page:
+  # The JavaScript challenge: an HTTP 401 whose only content is Qrator's qauth.js loader.
+  status: [401, 403]
+  body:
+    - "/__qrator/"

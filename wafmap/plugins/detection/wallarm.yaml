@@ -1,0 +1,13 @@
+name: "Wallarm"
+type: "waf"
+patterns:
+  # wafw00f's wallarm.py. Wallarm lets admins change the Server header, so it isn't always there.
+  - header: "server"
+    regex: "nginx[-_]wallarm"
+block_page:
+  # Wallarm's optional sample block page (wallarm_blocked.html). By default Wallarm returns
+  # NGINX's plain 403 page, which can't be told apart:
+  # https://docs.wallarm.com/admin-en/configuration-guides/configure-block-page-and-code/
+  status: [403]
+  body:
+    - "Your request is blocked since it was identified as a malicious one"

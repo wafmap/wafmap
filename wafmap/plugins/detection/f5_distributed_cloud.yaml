@@ -1,0 +1,13 @@
+name: "F5 Distributed Cloud"
+# F5's load balancer platform, formerly Volterra. Its WAF and bot defence can be turned on
+# per load balancer but leave no documented trace, so it is listed as infrastructure.
+type: "other"
+patterns:
+  # "The HTTP load balancer responds with the server response header value volt-adc by default":
+  # https://docs.f5.com/distributed-cloud/how-to/advanced-security/manipulate-server-header-in-https-response
+  # volt-cdn from the Wappalyzer definitions (github.com/enthec/webappanalyzer, f.json).
+  - header: "server"
+    regex: "^volt-(adc|cdn)$"
+  # Optional: "This adds the x-volterra-location header in the response messages":
+  # https://docs.f5.com/distributed-cloud/how-to/advanced-security/configure-http-header-processing
+  - header: "x-volterra-location"

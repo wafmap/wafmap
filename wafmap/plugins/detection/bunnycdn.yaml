@@ -1,0 +1,9 @@
+name: "BunnyCDN"
+type: "cdn"
+patterns:
+  - header: "server"
+    regex: "^bunnycdn"
+  - header: "cdn-pullzone"
+  - header: "cdn-requestid"
+cname:
+  - "b-cdn.net"

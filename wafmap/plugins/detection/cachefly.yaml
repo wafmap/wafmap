@@ -1,0 +1,10 @@
+name: "CacheFly"
+type: "cdn"
+# Fingerprints from wafw00f.
+patterns:
+  - header: "bestcdn"
+    contains: "cachefly"
+cookies:
+  - "cfly_req*"
+cname:
+  - "cachefly.net"

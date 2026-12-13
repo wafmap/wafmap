@@ -1,0 +1,16 @@
+name: "Gcore"
+type: "cdn"
+# Gcore's WAAP runs on a Gcore CDN resource, so the edge is what can be seen from outside.
+patterns:
+  # Gcore documents X-ID as the "Edge server ID":
+  # https://docs.gcore.com/cdn/cdn-resource-options/cache/specify-cache-lifetime-on-a-cdn-resource-or-origin
+  # The name is generic; the value format (ending "-gc" plus two digits) is Gcore's, per the
+  # Wappalyzer definitions (github.com/enthec/webappanalyzer, src/technologies/g.json).
+  - header: "x-id"
+    regex: "^[\\w-]+-gc\\d{2}$"
+  - header: "x-id-fe"
+    regex: "^[\\w-]+-gc\\d{2}$"
+cname:
+  # "a value formatted as cl-XXXX.gcdn.co":
+  # https://docs.gcore.com/cdn/cdn-resource-options/general/create-and-set-a-custom-domain-for-the-content-delivery-via-cdn
+  - "gcdn.co"

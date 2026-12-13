@@ -1,0 +1,17 @@
+name: "Akamai Bot Manager"
+type: "bot"
+cookies:
+  # Akamai's own cookie notice lists _abck and bm_sz as Bot Manager's first-party cookies:
+  # https://techdocs.akamai.com/home/page/manage-cookie-preferences
+  - "_abck"
+  - "ak_bmsc"
+  - "bm_sz"
+  # The other cookies Bot Manager's edge sets alongside them (Wappalyzer definitions,
+  # github.com/enthec/webappanalyzer, a.json). bm_s and bm_so were seen live on oracle.com
+  # (CNAME akamaiedge.net), where none of the three above were set on the first response.
+  - "bm_sv"
+  - "bm_mi"
+  - "bm_s"
+  - "bm_so"
+  - "bm_ss"
+  - "bm_lso"

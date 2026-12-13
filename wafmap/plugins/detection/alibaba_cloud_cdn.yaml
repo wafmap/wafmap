@@ -1,0 +1,8 @@
+name: "Alibaba Cloud CDN"
+type: "cdn"
+patterns:
+  - header: "x-swift-cachetime"
+  - header: "x-swift-savetime"
+  # The request ID Alibaba Cloud CDN, DCDN and ESA add to every response:
+  # https://www.alibabacloud.com/help/en/cdn/user-guide/view-the-eagleid-of-a-request
+  - header: "eagleid"

@@ -1,0 +1,10 @@
+name: "Azure Application Gateway"
+# Load balancer; its optional WAF is only reported when it blocks a request.
+type: "other"
+patterns:
+  - header: "server"
+    contains: "microsoft-azure-application-gateway"
+block_page:
+  status: [403]
+  body:
+    - "Microsoft-Azure-Application-Gateway"

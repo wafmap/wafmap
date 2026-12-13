@@ -1,0 +1,5 @@
+include LICENSE README.md
+recursive-include wafmap/config *.json
+recursive-include wafmap/plugins/attacks *.yaml
+recursive-include wafmap/plugins/detection *.yaml
+recursive-include wafmap/static *

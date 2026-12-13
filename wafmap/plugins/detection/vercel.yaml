@@ -1,0 +1,17 @@
+name: "Vercel"
+type: "cdn"
+patterns:
+  - header: "x-vercel-id"
+  - header: "x-vercel-cache"
+  - header: "x-vercel-mitigated"
+  - header: "server"
+    contains: "vercel"
+cname:
+  - "vercel-dns.com"
+block_page:
+  status: [403, 429]
+  headers:
+    # "challenge" or "deny" from the Vercel Firewall.
+    - header: "x-vercel-mitigated"
+  body:
+    - "Vercel Security Checkpoint"

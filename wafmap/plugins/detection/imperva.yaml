@@ -1,0 +1,25 @@
+name: "Imperva"
+type: "waf"
+# Imperva's cloud WAF is a reverse proxy on Imperva's own network, which also caches
+# (Imperva CDN), so the site's edge is Imperva too: https://www.imperva.com/products/cdn-caching/
+edge: true
+# Formerly Incapsula
+patterns:
+  - header: "x-iinfo"
+  - header: "x-cdn"
+    contains: "imperva"
+  - header: "x-cdn"
+    contains: "incapsula"
+cookies:
+  - "incap_ses_*"
+  - "visid_incap_*"
+  - "nlbi_*"
+cname:
+  - "incapdns.net"
+  - "impervadns.net"
+block_page:
+  # The default block response is HTTP 403; the page carries the incident ID.
+  # https://docs.imperva.com/bundle/cloud-application-security/page/settings/block-pages.htm
+  status: [403]
+  body:
+    - "Incapsula incident ID"

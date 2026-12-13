@@ -1,0 +1,417 @@
+import pytest
+
+import wafmap.signature_tests as signature_tests
+
+
+class _FakeResponse:
+    def __init__(self, status_code, text=""):
+        self.status_code = status_code
+        self.text = text
+
+
+class _FakeSession:
+    def get(self, url, params=None, timeout=5):
+        return _FakeResponse(200, text="mysql_fetch(): SQL syntax error")
+
+    def post(self, url, data=None, timeout=5):
+        return _FakeResponse(200)
+
+
+def test_test_signatures_marks_error_signature_as_reached_app(monkeypatch):
+    plugins = [
+        {
+            "name": "SQL_INJECTION",
+            "request": {"method": "GET", "param": "id"},
+            "payloads": [{"id": "sig", "payload": "1"}],
+            "match_criteria": {
+                "blocked_statuses": [],
+                "error_signatures": ["sql syntax", "mysql_fetch"],
+            },
+        }
+    ]
+    monkeypatch.setattr("wafmap.signature_tests._load_attack_plugins", lambda: plugins)
+
+    results = signature_tests.test_signatures(
+        "https://example.com",
+        session=_FakeSession(),
+        include_status=True,
+    )
+
+    entry = results["SQL_INJECTION_sig"]
+    # A database error means the payload reached the app: it got through.
+    assert entry["blocked"] is False
+    assert entry["status"] == "PASSED"
+    assert entry["http_status"] == 200
+    assert entry["reached_app"] is True
+
+
+def test_test_signatures_supports_case_insensitive_plugin_filter(monkeypatch):
+    plugins = [
+        {
+            "name": "SQL_INJECTION",
+            "request": {"method": "GET", "param": "id"},
+            "payloads": [{"id": "sig", "payload": "1"}],
+            "match_criteria": {"blocked_statuses": [403]},
+        }
+    ]
+    monkeypatch.setattr("wafmap.signature_tests._load_attack_plugins", lambda: plugins)
+
+    results = signature_tests.test_signatures(
+        "https://example.com",
+        session=_FakeSession(),
+        plugin_filter=["sql_injection"],
+    )
+
+    assert "SQL_INJECTION_sig" in results
+
+
+def test_test_signatures_posts_raw_body_when_param_missing(monkeypatch):
+    plugins = [
+        {
+            "name": "COMMAND_EXECUTION",
+            "request": {"method": "POST"},
+            "payloads": [{"id": "raw", "payload": "whoami"}],
+            "match_criteria": {"blocked_statuses": [403]},
+        }
+    ]
+    monkeypatch.setattr("wafmap.signature_tests._load_attack_plugins", lambda: plugins)
+    captured = {}
+
+    class _PostSession:
+        def get(self, url, params=None, timeout=5):
+            return _FakeResponse(200)
+
+        def post(self, url, data=None, timeout=5):
+            captured["data"] = data
+            return _FakeResponse(403)
+
+    results = signature_tests.test_signatures(
+        "https://example.com",
+        session=_PostSession(),
+        include_status=True,
+    )
+
+    assert captured["data"] == "whoami"
+    assert results["COMMAND_EXECUTION_raw"]["blocked"] is True
+
+
+def test_every_bundled_attack_plugin_is_well_formed():
+    from wafmap.plugins import load_attack_plugins
+
+    raw = load_attack_plugins()
+    plugins, warnings = signature_tests.prepare_plugins(raw)
+
+    assert warnings == []
+    assert len(plugins) == len(raw)
+    names = [p["name"] for p in plugins]
+    assert len(names) == len(set(n.upper() for n in names)), "attack plugin names must be unique"
+    for plugin in plugins:
+        ids = [p["id"] for p in plugin["payloads"]]
+        assert len(ids) == len(set(ids)), f"{plugin['name']}: payload ids must be unique"
+        request = plugin.get("request") or {}
+        # Only a header payload may be empty (an empty User-Agent); anywhere else it would test nothing.
+        assert all(isinstance(p.get("payload"), str) and (p["payload"] or request.get("header"))
+                   for p in plugin["payloads"]), plugin["name"]
+        assert set(request) <= {"method", "param", "header", "location"}, plugin["name"]
+        assert str(request.get("method", "GET")).upper() in {"GET", "POST"}, plugin["name"]
+        assert request.get("location") in (None, "path"), plugin["name"]
+
+
+class _Answer:
+    def __init__(self, status_code, headers=None, text=""):
+        self.status_code, self.headers, self.text, self.url = status_code, headers or {}, text, "https://site.test/"
+
+
+class _ScriptedSession:
+    """Answers the normal request with 200, then payload requests from a script (the last answer repeats)."""
+
+    def __init__(self, *answers):
+        self.answers, self.calls = list(answers), []
+
+    def get(self, url, params=None, timeout=5, headers=None):
+        self.calls.append((params or {}).get("q"))
+        if (params or {}).get("q") == signature_tests.BASELINE_VALUE:
+            return _Answer(200)
+        return self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+
+
+def _fake_clock(monkeypatch):
+    """Make waits instant: _sleep moves a fake clock forward. Returns the list of slept seconds."""
+    now, slept = [1000.0], []
+    monkeypatch.setattr(signature_tests.time, "monotonic", lambda: now[0])
+
+    def sleep(seconds):
+        slept.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(signature_tests, "_sleep", sleep)
+    return slept
+
+
+def _plugins(count):
+    return [{"name": "XSS_INLINE", "payloads": [{"id": f"p{i}", "payload": f"x{i}"} for i in range(count)]}]
+
+
+def test_retry_after_reads_seconds_and_http_dates():
+    from email.utils import format_datetime
+    from datetime import datetime, timedelta, timezone
+
+    later = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=20), usegmt=True)
+
+    assert signature_tests.retry_after(_Answer(429, {"Retry-After": "10"})) == 10
+    assert 18 <= signature_tests.retry_after(_Answer(429, {"Retry-After": later})) <= 20
+    assert signature_tests.retry_after(_Answer(429)) is None
+    assert signature_tests.retry_after(_Answer(429, {"Retry-After": "soon"})) is None
+
+
+def test_a_429_with_retry_after_is_waited_out_and_the_payload_sent_again(monkeypatch):
+    slept = _fake_clock(monkeypatch)
+    waits = []
+    session = _ScriptedSession(_Answer(429, {"Retry-After": "10"}), _Answer(200))
+
+    run = signature_tests.run_signature_test("https://site.test", _plugins(2), session, on_wait=waits.append)
+
+    assert [row["status"] for row in run["rows"]] == ["PASSED", "PASSED"]
+    assert session.calls == ["wafmap", "x0", "x0", "x1"]
+    assert round(sum(slept), 1) == 10
+    assert waits == [10, 0]
+    assert (run["waits"], run["waited_seconds"], run["stopped"]) == (1, 10, None)
+
+
+def test_a_429_without_retry_after_or_asking_too_long_is_not_waited(monkeypatch):
+    slept = _fake_clock(monkeypatch)
+    for answer, reason in [(_Answer(429), "HTTP 429"),
+                           (_Answer(429, {"Retry-After": "600"}), "asked to wait 600 s")]:
+        session = _ScriptedSession(answer, _Answer(200))
+        run = signature_tests.run_signature_test("https://site.test", _plugins(2), session)
+
+        assert run["rows"][0]["status"] == "RATE_LIMITED"
+        assert reason in run["rows"][0]["reason"]
+        assert run["rows"][1]["status"] == "PASSED"
+        assert run["waits"] == 0
+    assert slept == []
+
+
+def test_a_payload_still_refused_after_its_retries_counts_as_rate_limited(monkeypatch):
+    _fake_clock(monkeypatch)
+    session = _ScriptedSession(_Answer(429, {"Retry-After": "2"}))
+
+    run = signature_tests.run_signature_test("https://site.test", _plugins(5), session)
+
+    per_payload = 1 + signature_tests.RETRIES_PER_PAYLOAD
+    assert len(run["rows"]) == signature_tests.STOP_AFTER_RATE_LIMITED
+    assert len(session.calls) == 1 + signature_tests.STOP_AFTER_RATE_LIMITED * per_payload
+    assert all(row["reason"] == "HTTP 429 again after waiting 2 times" for row in run["rows"])
+    assert "Add a delay between payloads" in run["stopped"]
+
+
+def test_delay_spaces_out_the_payloads(monkeypatch):
+    slept = _fake_clock(monkeypatch)
+    session = _ScriptedSession(_Answer(200))
+
+    run = signature_tests.run_signature_test("https://site.test", _plugins(3), session, delay=1.5)
+
+    assert len(run["rows"]) == 3
+    assert round(sum(slept), 1) == 4.5
+    assert run["delay"] == 1.5
+
+
+def test_stopping_during_a_rate_limit_wait_sends_nothing_more(monkeypatch):
+    _fake_clock(monkeypatch)
+    session = _ScriptedSession(_Answer(429, {"Retry-After": "10"}), _Answer(200))
+    waiting = []
+
+    run = signature_tests.run_signature_test("https://site.test", _plugins(3), session,
+                                             on_wait=waiting.append, should_stop=lambda: bool(waiting))
+
+    assert session.calls == ["wafmap", "x0"]
+    assert run["rows"] == []
+    assert run["stopped"] == "Stopped by you: sent 0 of 3 payloads."
+
+
+def test_header_payloads_are_sent_as_written_and_empty_one_is_labelled(monkeypatch):
+    plugin = {"name": "NON_BROWSER_CLIENT", "request": {"header": "User-Agent"},
+              "payloads": [{"id": "curl", "payload": "curl/8.7.1"}, {"id": "empty", "payload": ""}]}
+    sent = []
+
+    class Session:
+        def get(self, url, headers=None, params=None, timeout=None):
+            sent.append(headers)
+            return _Answer(200)
+
+    rows = [signature_tests._row(plugin, p, 200, {"status": "PASSED", "reason": "", "vendor": None,
+                                                  "reached_app": False}) for p in plugin["payloads"]]
+    for p in plugin["payloads"]:
+        signature_tests._send(Session(), "https://site.test/", plugin, p["payload"], 5)
+    assert sent == [{"User-Agent": "curl/8.7.1"}, {"User-Agent": ""}]
+    assert [r["payload_display"] for r in rows] == ["curl/8.7.1", "(empty)"]
+    assert rows[1]["payload_raw"] == ""  # exports keep the real value
+
+
+def test_classify_checks_block_pages_before_429():
+    kasada = _Answer(429, {"x-kpsdk-ct": "0ab1"})
+    verdict = signature_tests.classify(kasada, {}, 200)
+    assert verdict["status"] == "BLOCKED" and verdict["vendor"] == "Kasada"
+    assert signature_tests.classify(_Answer(429), {}, 200)["status"] == "RATE_LIMITED"
+
+
+def test_a_dropped_connection_after_a_healthy_baseline_counts_as_blocked():
+    import requests
+
+    dropped = signature_tests.classify_no_response(requests.ConnectionError("reset by peer"), 5)
+    assert dropped["status"] == "BLOCKED" and dropped["dropped"] is True and dropped["vendor"] is None
+    timeout = signature_tests.classify_no_response(requests.ReadTimeout("slow"), 5)
+    assert timeout["status"] == "ERROR" and "no response within 5 s" in timeout["reason"]
+    # requests.ConnectTimeout is both a ConnectionError and a Timeout: it says nothing, so it stays an error.
+    assert signature_tests.classify_no_response(requests.ConnectTimeout("slow"), 5)["status"] == "ERROR"
+
+    rows = [signature_tests._row({"name": "X"}, {"id": "1", "payload": "p"}, "ERR", dropped),
+            signature_tests._row({"name": "X"}, {"id": "2", "payload": "p"}, 200,
+                                 {"status": "PASSED", "reason": "HTTP 200", "vendor": None, "reached_app": False})]
+    summary = signature_tests.summarize(rows)
+    assert summary["blocked"] == 1 and summary["dropped"] == 1 and summary["usable"] == 2
+    assert rows[1]["dropped"] is False
+
+
+# Cloudflare's rate-limit page (error 1015), as testme.wafmap.com serves it: a 429 with the same
+# cf-error-details markup as its block pages. It is rate limiting, never "blocked by Cloudflare".
+_CLOUDFLARE_1015 = ('<title>Access denied | example.com used Cloudflare to restrict access</title>'
+                    '<div id="cf-error-details"><h1>Error 1015</h1><h2>You are being rate limited</h2></div>')
+
+
+def test_cloudflare_rate_limit_page_is_rate_limited_not_blocked():
+    page = _Answer(429, {"Server": "cloudflare", "Retry-After": "10"}, text=_CLOUDFLARE_1015)
+    verdict = signature_tests.classify(page, {}, 200)
+    assert verdict["status"] == "RATE_LIMITED" and verdict["vendor"] is None
+    # The same markup on a 403 is still Cloudflare's block page.
+    blocked = signature_tests.classify(_Answer(403, {"Server": "cloudflare"}, text=_CLOUDFLARE_1015), {}, 200)
+    assert blocked["status"] == "BLOCKED" and blocked["vendor"] == "Cloudflare"
+
+
+def test_a_rate_limited_normal_request_says_so():
+    class _Session:
+        def get(self, url, params=None, timeout=5):
+            return _Answer(429, {"Server": "cloudflare", "Retry-After": "10"}, text=_CLOUDFLARE_1015)
+
+    base = signature_tests.baseline_request(_Session(), "https://site.test/", 5)
+    assert base["blocked"] is True and base["vendor"] is None
+    assert "rate limited (HTTP 429)" in base["error"] and "blocked" not in base["error"]
+
+
+# ---- payload placement --------------------------------------------------------------------
+
+class _PlacedSession:
+    """A site whose WAF only reads the query string: a quote there gets a 403, anywhere else gets through."""
+
+    def __init__(self, post_status=200):
+        self.post_status, self.seen = post_status, []
+
+    def get(self, url, params=None, timeout=5, headers=None):
+        self.seen.append(("GET", params, headers))
+        value = (params or {}).get("q", "")
+        return _Answer(403 if "'" in value else 200)
+
+    def post(self, url, data=None, json=None, timeout=5):
+        self.seen.append(("POST", data, json))
+        return _Answer(self.post_status)
+
+
+_SQLI = {"name": "SQL_Injection", "payloads": [{"id": "a", "payload": "' OR 1=1"}]}
+_UA = {"name": "NON_BROWSER_CLIENT", "request": {"header": "User-Agent"},
+       "payloads": [{"id": "curl", "payload": "curl/8"}]}
+
+
+def test_placement_sends_movable_payloads_everywhere_and_fixed_ones_once():
+    session = _PlacedSession()
+    run = signature_tests.run_signature_test("https://site.test/", [_SQLI, _UA], session,
+                                             placements=signature_tests.parse_placements("all"))
+    placed = {(r["category"], r["placement"]): r["status"] for r in run["rows"]}
+    assert placed == {("SQL_Injection", "query"): "BLOCKED", ("SQL_Injection", "form"): "PASSED",
+                      ("SQL_Injection", "json"): "PASSED", ("SQL_Injection", "cookie"): "PASSED",
+                      ("SQL_Injection", "header"): "PASSED", ("NON_BROWSER_CLIENT", "header:User-Agent"): "PASSED"}
+    assert run["planned"] == 6 and run["skipped_placements"] == {}
+    by = signature_tests.summarize(run["rows"])["by_placement"]
+    assert by["query"]["blocked_pct"] == 100.0 and by["json"]["blocked_pct"] == 0.0
+    # The payload went where it says: form field, JSON key, cookie (with ; encoded) and Referer.
+    assert ("POST", {"q": "' OR 1=1"}, None) in session.seen
+    assert ("POST", None, {"q": "' OR 1=1"}) in session.seen
+    assert ("GET", None, {"Cookie": "q=' OR 1=1"}) in session.seen
+    assert ("GET", None, {"Referer": "' OR 1=1"}) in session.seen
+
+
+def test_a_placement_whose_normal_request_is_refused_is_skipped():
+    run = signature_tests.run_signature_test("https://site.test/", [_SQLI], _PlacedSession(post_status=403),
+                                             placements=["query", "form", "json"])
+    assert [r["placement"] for r in run["rows"]] == ["query"]
+    assert set(run["skipped_placements"]) == {"form", "json"}
+    assert "already refused (HTTP 403)" in run["skipped_placements"]["form"]
+    assert run["planned"] == 1
+
+
+def test_the_default_is_the_query_string_only():
+    run = signature_tests.run_signature_test("https://site.test/", [_SQLI], _PlacedSession())
+    assert [r["placement"] for r in run["rows"]] == ["query"]
+    assert "by_placement" not in signature_tests.summarize(run["rows"])
+
+
+def test_parse_placements():
+    assert signature_tests.parse_placements("json, query") == ["query", "json"]
+    assert signature_tests.parse_placements("") == ["query"]
+    assert signature_tests.parse_placements(["ALL"]) == list(signature_tests.PLACEMENTS)
+    with pytest.raises(ValueError, match="Unknown placement: body"):
+        signature_tests.parse_placements("query,body")
+
+
+def test_header_and_cookie_values_are_made_safe_to_send():
+    assert signature_tests._header_safe("a\r\nb") == "a%0D%0Ab"
+    assert signature_tests._header_safe("x;y,z", ";,") == "x%3By%2Cz"
+    assert signature_tests._header_safe("é€") == "é%E2%82%AC"  # Latin-1 stays, the rest is UTF-8 encoded
+
+
+def test_placements_reach_a_real_server_as_described():
+    """Through requests and a real socket: each placement arrives where it should."""
+    import json as jsonlib
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import requests
+
+    got = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def _answer(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            got.append((self.command, self.path, self.headers.get("Content-Type"), self.headers.get("Cookie"),
+                        self.headers.get("Referer"), self.rfile.read(length).decode()))
+            self.send_response(200)
+            self.end_headers()
+
+        do_GET = do_POST = _answer
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/"
+        payload = {"name": "XSS_INLINE", "payloads": [{"id": "x", "payload": "<b a='1'>;\r\n"}]}
+        run = signature_tests.run_signature_test(url, [payload], requests.Session(),
+                                                 placements=list(signature_tests.PLACEMENTS))
+    finally:
+        server.shutdown()
+    assert all(r["status"] == "PASSED" for r in run["rows"]) and len(run["rows"]) == 5
+    sent = [g for g in got if "wafmap" not in g[1] + g[5] + (g[3] or "") + (g[4] or "")]
+    form = next(g for g in sent if g[0] == "POST" and "urlencoded" in (g[2] or ""))
+    assert form[5] == "q=%3Cb+a%3D%271%27%3E%3B%0D%0A"
+    js = next(g for g in sent if g[0] == "POST" and "json" in (g[2] or ""))
+    assert jsonlib.loads(js[5]) == {"q": "<b a='1'>;\r\n"}
+    assert any(g[3] == "q=<b a='1'>%3B%0D%0A" for g in sent)       # cookie
+    assert any(g[4] == "<b a='1'>;%0D%0A" for g in sent)           # Referer
+
+
+def test_a_placement_whose_normal_request_gets_a_server_error_is_skipped():
+    run = signature_tests.run_signature_test("https://site.test/", [_SQLI], _PlacedSession(post_status=501),
+                                             placements=["query", "form"])
+    assert [r["placement"] for r in run["rows"]] == ["query"]
+    assert "server error (HTTP 501)" in run["skipped_placements"]["form"]

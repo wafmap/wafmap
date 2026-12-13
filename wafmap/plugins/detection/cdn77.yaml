@@ -1,0 +1,9 @@
+name: "CDN77"
+type: "cdn"
+patterns:
+  - header: "server"
+    contains: "cdn77"
+  - header: "x-77-cache"
+  - header: "x-77-pop"
+cname:
+  - "cdn77.org"

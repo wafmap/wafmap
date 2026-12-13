@@ -1,0 +1,19 @@
+name: "Sucuri"
+type: "waf"
+# The Sucuri Website Firewall includes its CDN, turned on with the firewall, so the
+# site's edge is Sucuri too: https://docs.sucuri.net/website-firewall/product-features/
+edge: true
+patterns:
+  - header: "server"
+    contains: "sucuri"
+  - header: "x-sucuri-id"
+  - header: "x-sucuri-cache"
+cookies:
+  - "sucuri_cloudproxy_*"
+block_page:
+  # "The Sucuri Firewall ... returns a 403 Forbidden": https://docs.sucuri.net/website-firewall/
+  status: [403]
+  headers:
+    - header: "x-sucuri-block"
+  body:
+    - "Sucuri WebSite Firewall"

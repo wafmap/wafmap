@@ -1,0 +1,11 @@
+name: "XSS_INLINE"
+description: >
+  Basic reflected JavaScript injection.
+cwe: "Cross-site Scripting (CWE-79)"
+mitre_ttps:
+  - "T1059.007: JavaScript"
+  - "T1185: Browser Session Hijacking"
+payloads:
+  - id: xss_inline
+    payload: "<script>alert('xss')</script>"
+    description: Basic reflected JavaScript injection.

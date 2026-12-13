@@ -1,0 +1,7 @@
+name: "KeyCDN"
+type: "cdn"
+patterns:
+  - header: "server"
+    contains: "keycdn"
+cname:
+  - "kxcdn.com"

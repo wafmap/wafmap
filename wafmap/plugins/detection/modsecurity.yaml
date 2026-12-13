@@ -1,0 +1,10 @@
+name: "ModSecurity"
+type: "waf"
+patterns:
+  - header: "server"
+    contains: "mod_security"
+block_page:
+  status: [403, 406, 501]
+  body:
+    - "Mod_Security"
+    - "ModSecurity"

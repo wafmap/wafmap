@@ -1,0 +1,8 @@
+name: "ChinaCache"
+type: "cdn"
+patterns:
+  # Fingerprint from wafw00f.
+  - header: "powered-by-chinacache"
+cname:
+  - "ccgslb.com"
+  - "ccgslb.net"

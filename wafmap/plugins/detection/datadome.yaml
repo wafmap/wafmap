@@ -1,0 +1,12 @@
+name: "DataDome"
+type: "bot"
+patterns:
+  - header: "x-datadome"
+  - header: "x-datadome-cid"
+cookies:
+  - "datadome"
+block_page:
+  # Seen live: 403 for the CAPTCHA page, 401 for the JavaScript challenge (e.g. wsj.com).
+  status: [401, 403]
+  body:
+    - "captcha-delivery.com"

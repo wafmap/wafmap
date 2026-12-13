@@ -1,0 +1,9 @@
+name: "Varnish"
+type: "other"
+# Fastly also sends "Via: 1.1 varnish" and X-Varnish, so neither alone means
+# a standalone Varnish cache. Varnish 5+ adds its version to Via.
+patterns:
+  - header: "via"
+    contains: "(varnish/"
+  - header: "x-varnish"
+    weight: weak
