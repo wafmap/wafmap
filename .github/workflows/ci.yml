@@ -1,0 +1,35 @@
+# Tests on every push to main and every pull request.
+#
+# Pull requests from forks run here with a read-only token and no secrets: this workflow
+# uses `pull_request`, never `pull_request_target`, so code from a pull request never runs
+# with write access or credentials. Releases are a separate workflow (release.yml).
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.11", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -U pip && python -m pip install -e ".[test]"
+      - run: python -m pytest -q
