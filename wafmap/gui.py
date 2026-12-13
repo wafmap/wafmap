@@ -34,7 +34,7 @@ from .rate_limiter import MAX_RPS, MAX_RUNTIME_SECONDS, RATE_LIMIT_USER_AGENT, t
 from .request_options import RequestOptionError, RequestOptions, build as build_request_options
 from .report import now_timestamp, render_html_report
 from . import signature_tests as sigtest
-from . import __version__, user_agent as wafmap_user_agent
+from . import PROJECT_URL, __version__, user_agent as wafmap_user_agent
 
 GUI_USER_AGENT = wafmap_user_agent("web UI")
 
@@ -405,7 +405,7 @@ HTML_PAGE = r"""<!doctype html>
     </main>
     <footer class="foot">
       <span>wafmap {{VERSION}}</span>
-      <a href="https://github.com/wafmap/wafmap" target="_blank" rel="noopener noreferrer">Source code and issues on GitHub</a>
+      <a href="{{PROJECT_URL}}" target="_blank" rel="noopener noreferrer">Source code and issues on GitHub</a>
     </footer>
   </div>
 
@@ -1021,7 +1021,8 @@ _REQUEST_FIELDS = """<div class="field w-wide"><label for="{p}-headers">Extra he
 
 
 def page_html(assume_yes: bool = False) -> str:
-    page = HTML_PAGE.replace("{{GUI_USER_AGENT}}", GUI_USER_AGENT).replace("{{VERSION}}", __version__)
+    page = (HTML_PAGE.replace("{{GUI_USER_AGENT}}", GUI_USER_AGENT).replace("{{VERSION}}", __version__)
+            .replace("{{PROJECT_URL}}", PROJECT_URL))
     page = page.replace("{{ASSUME_YES}}", "1" if assume_yes else "")
     for prefix in ("discover", "test", "rate"):
         page = page.replace("{{REQUEST_FIELDS:" + prefix + "}}", _REQUEST_FIELDS.replace("{p}", prefix))

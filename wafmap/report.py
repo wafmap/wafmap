@@ -10,7 +10,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from . import __version__
+from . import PROJECT_URL, __version__
 from .discovery import vendor_label
 
 _STYLE = """
@@ -96,6 +96,7 @@ pre { background: #F5F7FA; padding: 14px 16px; border-radius: 8px; overflow-x: a
       white-space: pre-wrap; overflow-wrap: anywhere; }
 footer { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-between; padding: 28px 48px 32px;
          margin-top: 40px; border-top: 1px solid #E4E8EF; font-size: 13px; color: #5B6580; }
+footer a { color: inherit; }
 @media (max-width: 720px) {
   .page { padding: 0; } main { border-radius: 0; border-width: 0; }
   header, section, footer { padding-left: 20px; padding-right: 20px; }
@@ -107,6 +108,7 @@ footer { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-b
   body, .page { background: #fff; padding: 0; } main { border: 0; max-width: none; }
   tr, .stat, .note, .estimate { break-inside: avoid; }
   h2, h2 + p { break-after: avoid; }
+  footer { break-inside: avoid; margin-top: 20px; padding-top: 16px; padding-bottom: 0; }
 }
 """
 
@@ -128,7 +130,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 </header>
 {content}
 <footer>
-<span>Made with wafmap {version}. The JSON export has every field.</span>
+<span>Made with wafmap {version} (<a href="{project_url}">{project_host}</a>). The JSON export has every field.</span>
 <span>Only test sites you are authorised to test.</span>
 </footer>
 </main>
@@ -173,7 +175,8 @@ def render_html_report(data: Dict[str, Any]) -> str:
     stamp = _when(data.get("timestamp"))
     title = f"wafmap {kind.lower()}: {data.get('target', '')}"
     return HTML_TEMPLATE.format(title=_e(title), style=_STYLE, logo=_logo(), kind=_e(kind),
-                                timestamp=_e(stamp), content=content, version=_e(__version__))
+                                timestamp=_e(stamp), content=content, version=_e(__version__),
+                                project_url=_e(PROJECT_URL), project_host=_e(PROJECT_URL.split("://", 1)[1]))
 
 
 def _e(value: Any) -> str:
