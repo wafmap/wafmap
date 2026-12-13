@@ -739,7 +739,8 @@ HTML_PAGE = r"""<!doctype html>
       const rank = ([p]) => (ORDER.includes(p) ? ORDER.indexOf(p) : ORDER.length);
       const by = Object.entries(s.by_placement || {}).sort((a, b) => rank(a) - rank(b) || a[0].localeCompare(b[0]));
       const skipped = Object.entries(data.skipped_placements || {}).sort((a, b) => rank(a) - rank(b));
-      const placeTable = by.length || skipped.length
+      // Only a comparison when the same payloads were sent in several places.
+      const placeTable = ((data.placements || []).length > 1 && by.length) || skipped.length
         ? '<div><h3 style="margin:0 0 8px;font-size:.95rem">By placement</h3><div class="table-wrap"><table class="cards"><thead><tr><th>Sent in</th><th>Blocked</th><th>Share</th></tr></thead><tbody>' +
           by.map(([p, e]) => {
             const share = e.blocked_pct == null ? '<span class="muted">no answers</span>'

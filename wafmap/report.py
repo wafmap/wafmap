@@ -525,15 +525,17 @@ def _test_summary_html(data: Dict[str, Any]) -> str:
         facts.append(("Sent in", _e(", ".join(sigtest.placement_name(p) for p in placements))))
     facts += _request_option_facts(data)
     html += f'<div style="margin-top:28px">{_facts(facts)}</div></section>'
-    return html + _by_placement_html(summary, data.get("skipped_placements") or {})
+    return html + _by_placement_html(summary, data.get("skipped_placements") or {}, placements)
 
 
-def _by_placement_html(summary: Dict[str, Any], skipped: Dict[str, str]) -> str:
+def _by_placement_html(summary: Dict[str, Any], skipped: Dict[str, str], placements: List[str]) -> str:
     """Blocked share per placement: where the WAF looks, and where it doesn't."""
     from . import signature_tests as sigtest
 
     by = summary.get("by_placement") or {}
-    if not by and not skipped:
+    # Only a comparison when the same payloads were sent in several places; otherwise each
+    # category simply went where its plugin sends it.
+    if len(placements) < 2 and not skipped:
         return ""
     rows = []
     for placement, entry in by.items():

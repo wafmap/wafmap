@@ -1415,3 +1415,14 @@ def test_signature_report_lists_each_cve_under_the_category():
                          "CVE-2026-109618, CVE-2026-109619"]]}
     html = report.render_html_report(data)
     assert '<div class="small cve">CVE-2026-109618</div><div class="small cve">CVE-2026-109619</div>' in html
+
+
+def test_by_placement_is_only_shown_when_payloads_were_moved():
+    from wafmap import report
+
+    summary = {"total": 2, "planned": 2, "blocked": 1, "passed": 1, "errors": 0, "rate_limited": 0, "usable": 2,
+               "by_placement": {"path": {"blocked": 0, "usable": 1, "blocked_pct": 0.0},
+                                "multipart": {"blocked": 1, "usable": 1, "blocked_pct": 100.0}}}
+    base = {"command": "signatures", "target": "https://site.test", "summary": summary, "results": []}
+    assert "By placement" not in report.render_html_report({**base, "placements": ["query"]})
+    assert "By placement" in report.render_html_report({**base, "placements": ["query", "form"]})

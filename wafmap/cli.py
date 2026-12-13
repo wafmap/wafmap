@@ -784,10 +784,11 @@ def _parse_placements(ctx, param, value) -> List[str]:
         raise click.BadParameter(str(exc))
 
 
-def _print_by_placement(summary: dict, skipped: dict) -> None:
+def _print_by_placement(summary: dict, skipped: dict, placements: List[str]) -> None:
     """Blocked share per placement: where the WAF looks, and where it doesn't."""
     by = summary.get("by_placement") or {}
-    if not by and not skipped:
+    # Only a comparison when the same payloads were sent in several places.
+    if (len(placements) < 2 or not by) and not skipped:
         return
     ui.heading("By placement")
     body = []
@@ -949,7 +950,7 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
         stopped = (run["stopped"] or "").replace(
             sigtest.RATE_LIMIT_HINT, "Add --delay SECONDS (for example --delay 2) to stay under the site's rate limit.")
         _print_test_summary(summary, baseline, stopped or None, run)
-        _print_by_placement(summary, run["skipped_placements"])
+        _print_by_placement(summary, run["skipped_placements"], run["placements"])
 
     export_data = {
         "command": "signatures",
