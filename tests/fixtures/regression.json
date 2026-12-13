@@ -1,0 +1,1102 @@
+{
+ "attack": {
+  "AUTH_ATTACK": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "SQL Injection (CWE-89)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application",
+    "T1110: Brute Force"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "auth_attack",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
+  "COMMAND_EXECUTION": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "OS Command Injection (CWE-78)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application",
+    "T1059: Command and Scripting Interpreter"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "command_execution",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
+  "DETECTION_EVASION": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "SQL Injection (CWE-89)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1027: Obfuscated/Compressed Files and Information",
+    "T1190: Exploit Public-Facing Application"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "detection_evasion",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
+  "HTTP_RESPONSE_SPLITTING": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "HTTP Response Splitting (CWE-113)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application",
+    "T1539: Steal Web Session Cookie"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "http_response_splitting",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
+  "LDAP_INJECTION": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "LDAP Injection (CWE-90)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "ldap_injection",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
+  "LOG4SHELL": {
+   "blocked_statuses": [],
+   "cve": [
+    "CVE-2021-44228"
+   ],
+   "cwe": "Expression Language Injection (CWE-917)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application"
+   ],
+   "payloads": [
+    {
+     "cve": [
+      "CVE-2021-44228"
+     ],
+     "id": "jndi_ldap",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [
+      "CVE-2021-44228"
+     ],
+     "id": "jndi_lower_lookup",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
+  "NON_BROWSER_CLIENT": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "Authentication Bypass by Spoofing (CWE-290)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1071.001: Web Protocols",
+    "T1036: Masquerading"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "non_browser_client",
+     "sent_in": [
+      "header:User-Agent"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "curl",
+     "sent_in": [
+      "header:User-Agent"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "python_requests",
+     "sent_in": [
+      "header:User-Agent"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "go_http_client",
+     "sent_in": [
+      "header:User-Agent"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "empty_user_agent",
+     "sent_in": [
+      "header:User-Agent"
+     ]
+    }
+   ]
+  },
+  "OTHER_APP_ATTACK": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "Path Traversal (CWE-22)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application",
+    "T1083: File and Directory Discovery"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "other_app_attack",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
+  "PATH_TRAVERSAL": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "Path Traversal (CWE-22)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application",
+    "T1083: File and Directory Discovery"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "path_traversal",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
+  "PREDICTABLE_RESOURCE": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "Files Accessible to External Parties (CWE-552)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1595: Active Scanning",
+    "T1083: File and Directory Discovery"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "predictable_resource",
+     "sent_in": [
+      "path"
+     ]
+    }
+   ]
+  },
+  "REMOTE_FILE_INCLUDE": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "Remote File Inclusion (CWE-98)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application",
+    "T1105: Ingress Tool Transfer"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "remote_file_include",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
+  "SERVER_SIDE_CODE_INJECTION": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "Code Injection (CWE-94)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application",
+    "T1505.003: Web Shell"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "server_side_code_injection",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
+  "SQL_Injection": {
+   "blocked_statuses": [
+    403,
+    406
+   ],
+   "cve": [],
+   "cwe": "SQL Injection (CWE-89)",
+   "error_signatures": 3,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "boolean_true",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "boolean_false",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "error_based",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "time_based",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
+  "TROJAN_BACKDOOR_SPYWARE": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "Download of Code Without Integrity Check (CWE-494)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1105: Ingress Tool Transfer",
+    "T1204: User Execution"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "trojan_backdoor_spyware",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
+  "VULNERABILITY_SCAN": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "Template Injection (CWE-1336)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1595: Active Scanning"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "vulnerability_scan",
+     "sent_in": [
+      "path"
+     ]
+    }
+   ]
+  },
+  "XPATH_INJECTION": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "XPath Injection (CWE-643)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "xpath_injection",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
+  "XSS_INLINE": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "Cross-site Scripting (CWE-79)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1059.007: JavaScript",
+    "T1185: Browser Session Hijacking"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "xss_inline",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  }
+ },
+ "attack_names": [
+  "AUTH_ATTACK",
+  "COMMAND_EXECUTION",
+  "DETECTION_EVASION",
+  "HTTP_RESPONSE_SPLITTING",
+  "LDAP_INJECTION",
+  "LOG4SHELL",
+  "NON_BROWSER_CLIENT",
+  "OTHER_APP_ATTACK",
+  "PATH_TRAVERSAL",
+  "PREDICTABLE_RESOURCE",
+  "REMOTE_FILE_INCLUDE",
+  "SERVER_SIDE_CODE_INJECTION",
+  "SQL_Injection",
+  "TROJAN_BACKDOOR_SPYWARE",
+  "VULNERABILITY_SCAN",
+  "XPATH_INJECTION",
+  "XSS_INLINE"
+ ],
+ "detection": {
+  "AWS CloudFront": {
+   "block_page": [],
+   "cname": 1,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 5,
+   "type": "cdn",
+   "weak": 0
+  },
+  "AWS Elastic Load Balancing": {
+   "block_page": [],
+   "cname": 1,
+   "cookies": 3,
+   "edge": false,
+   "patterns": 1,
+   "type": "other",
+   "weak": 0
+  },
+  "AWS WAF": {
+   "block_page": [
+    "body",
+    "headers",
+    "status"
+   ],
+   "cname": 0,
+   "cookies": 1,
+   "edge": false,
+   "patterns": 1,
+   "type": "waf",
+   "weak": 0
+  },
+  "Akamai": {
+   "block_page": [
+    "body",
+    "body_regex",
+    "headers",
+    "status"
+   ],
+   "cname": 6,
+   "cookies": 2,
+   "edge": false,
+   "patterns": 6,
+   "type": "cdn",
+   "weak": 0
+  },
+  "Akamai Bot Manager": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 9,
+   "edge": false,
+   "patterns": 0,
+   "type": "bot",
+   "weak": 0
+  },
+  "Alibaba Cloud CDN": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 3,
+   "type": "cdn",
+   "weak": 0
+  },
+  "Alibaba Cloud WAF": {
+   "block_page": [
+    "body",
+    "status"
+   ],
+   "cname": 0,
+   "cookies": 3,
+   "edge": true,
+   "patterns": 1,
+   "type": "waf",
+   "weak": 0
+  },
+  "Amazon API Gateway": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 2,
+   "type": "other",
+   "weak": 0
+  },
+  "Azure Application Gateway": {
+   "block_page": [
+    "body",
+    "status"
+   ],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 1,
+   "type": "other",
+   "weak": 0
+  },
+  "Azure Front Door": {
+   "block_page": [
+    "body",
+    "status"
+   ],
+   "cname": 2,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 1,
+   "type": "cdn",
+   "weak": 0
+  },
+  "Barracuda WAF": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 5,
+   "edge": false,
+   "patterns": 0,
+   "type": "waf",
+   "weak": 0
+  },
+  "BunnyCDN": {
+   "block_page": [],
+   "cname": 1,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 3,
+   "type": "cdn",
+   "weak": 0
+  },
+  "CDN77": {
+   "block_page": [],
+   "cname": 1,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 3,
+   "type": "cdn",
+   "weak": 0
+  },
+  "CacheFly": {
+   "block_page": [],
+   "cname": 1,
+   "cookies": 1,
+   "edge": false,
+   "patterns": 1,
+   "type": "cdn",
+   "weak": 0
+  },
+  "ChinaCache": {
+   "block_page": [],
+   "cname": 2,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 1,
+   "type": "cdn",
+   "weak": 0
+  },
+  "Cloudflare": {
+   "block_page": [
+    "body",
+    "headers",
+    "status"
+   ],
+   "cname": 2,
+   "cookies": 4,
+   "edge": false,
+   "patterns": 4,
+   "type": "cdn",
+   "weak": 0
+  },
+  "Comodo WAF": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 1,
+   "type": "waf",
+   "weak": 0
+  },
+  "DDoS-Guard": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 1,
+   "type": "cdn",
+   "weak": 0
+  },
+  "DataDome": {
+   "block_page": [
+    "body",
+    "status"
+   ],
+   "cname": 0,
+   "cookies": 1,
+   "edge": false,
+   "patterns": 2,
+   "type": "bot",
+   "weak": 0
+  },
+  "F5 BIG-IP": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 6,
+   "edge": false,
+   "patterns": 2,
+   "type": "other",
+   "weak": 0
+  },
+  "F5 BIG-IP ASM": {
+   "block_page": [
+    "body"
+   ],
+   "cname": 0,
+   "cookies": 1,
+   "edge": false,
+   "patterns": 0,
+   "type": "waf",
+   "weak": 0
+  },
+  "F5 Distributed Cloud": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 2,
+   "type": "other",
+   "weak": 0
+  },
+  "Fastly": {
+   "block_page": [],
+   "cname": 2,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 4,
+   "type": "cdn",
+   "weak": 2
+  },
+  "Fly.io": {
+   "block_page": [],
+   "cname": 1,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 2,
+   "type": "other",
+   "weak": 0
+  },
+  "Fortinet FortiWeb": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 1,
+   "edge": false,
+   "patterns": 0,
+   "type": "waf",
+   "weak": 0
+  },
+  "Gcore": {
+   "block_page": [],
+   "cname": 1,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 2,
+   "type": "cdn",
+   "weak": 0
+  },
+  "Google Cloud Load Balancing": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 1,
+   "type": "other",
+   "weak": 0
+  },
+  "HUMAN (PerimeterX)": {
+   "block_page": [
+    "body",
+    "status"
+   ],
+   "cname": 0,
+   "cookies": 4,
+   "edge": false,
+   "patterns": 0,
+   "type": "bot",
+   "weak": 0
+  },
+  "Huawei Cloud WAF": {
+   "block_page": [
+    "body",
+    "status"
+   ],
+   "cname": 1,
+   "cookies": 2,
+   "edge": false,
+   "patterns": 1,
+   "type": "waf",
+   "weak": 0
+  },
+  "Imperva": {
+   "block_page": [
+    "body",
+    "status"
+   ],
+   "cname": 2,
+   "cookies": 3,
+   "edge": true,
+   "patterns": 3,
+   "type": "waf",
+   "weak": 0
+  },
+  "Kasada": {
+   "block_page": [
+    "headers",
+    "status"
+   ],
+   "cname": 0,
+   "cookies": 1,
+   "edge": false,
+   "patterns": 1,
+   "type": "bot",
+   "weak": 0
+  },
+  "KeyCDN": {
+   "block_page": [],
+   "cname": 1,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 1,
+   "type": "cdn",
+   "weak": 0
+  },
+  "Link11 Secure CDN": {
+   "block_page": [],
+   "cname": 1,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 0,
+   "type": "cdn",
+   "weak": 0
+  },
+  "Link11 WAAP": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 2,
+   "edge": false,
+   "patterns": 2,
+   "type": "waf",
+   "weak": 0
+  },
+  "ModSecurity": {
+   "block_page": [
+    "body",
+    "status"
+   ],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 1,
+   "type": "waf",
+   "weak": 0
+  },
+  "NSFOCUS WAF": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 1,
+   "type": "waf",
+   "weak": 0
+  },
+  "NetScaler ADC": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 1,
+   "edge": false,
+   "patterns": 1,
+   "type": "other",
+   "weak": 0
+  },
+  "NetScaler Web App Firewall": {
+   "block_page": [
+    "body"
+   ],
+   "cname": 0,
+   "cookies": 2,
+   "edge": false,
+   "patterns": 0,
+   "type": "waf",
+   "weak": 0
+  },
+  "Netlify": {
+   "block_page": [],
+   "cname": 2,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 3,
+   "type": "cdn",
+   "weak": 0
+  },
+  "Oracle WAF": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 2,
+   "type": "waf",
+   "weak": 0
+  },
+  "QUIC.cloud": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 1,
+   "type": "cdn",
+   "weak": 0
+  },
+  "Qrator Labs": {
+   "block_page": [
+    "body",
+    "status"
+   ],
+   "cname": 0,
+   "cookies": 2,
+   "edge": false,
+   "patterns": 1,
+   "type": "cdn",
+   "weak": 0
+  },
+  "Radware": {
+   "block_page": [
+    "body",
+    "status"
+   ],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 1,
+   "type": "waf",
+   "weak": 0
+  },
+  "SiteLock": {
+   "block_page": [
+    "body",
+    "status"
+   ],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 0,
+   "type": "waf",
+   "weak": 0
+  },
+  "SonicWall": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 1,
+   "type": "other",
+   "weak": 0
+  },
+  "Sucuri": {
+   "block_page": [
+    "body",
+    "headers",
+    "status"
+   ],
+   "cname": 0,
+   "cookies": 1,
+   "edge": true,
+   "patterns": 3,
+   "type": "waf",
+   "weak": 0
+  },
+  "Tencent EdgeOne": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 2,
+   "type": "cdn",
+   "weak": 0
+  },
+  "Varnish": {
+   "block_page": [],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 2,
+   "type": "other",
+   "weak": 1
+  },
+  "Vercel": {
+   "block_page": [
+    "body",
+    "headers",
+    "status"
+   ],
+   "cname": 1,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 4,
+   "type": "cdn",
+   "weak": 0
+  },
+  "Wallarm": {
+   "block_page": [
+    "body",
+    "status"
+   ],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 1,
+   "type": "waf",
+   "weak": 0
+  },
+  "Wordfence": {
+   "block_page": [
+    "body",
+    "status"
+   ],
+   "cname": 0,
+   "cookies": 0,
+   "edge": false,
+   "patterns": 0,
+   "type": "waf",
+   "weak": 0
+  }
+ },
+ "detection_order": [
+  "Akamai",
+  "Akamai Bot Manager",
+  "Alibaba Cloud CDN",
+  "Alibaba Cloud WAF",
+  "Amazon API Gateway",
+  "AWS CloudFront",
+  "AWS Elastic Load Balancing",
+  "AWS WAF",
+  "Azure Application Gateway",
+  "Azure Front Door",
+  "Barracuda WAF",
+  "BunnyCDN",
+  "CacheFly",
+  "CDN77",
+  "ChinaCache",
+  "Cloudflare",
+  "Comodo WAF",
+  "DataDome",
+  "DDoS-Guard",
+  "F5 BIG-IP",
+  "F5 BIG-IP ASM",
+  "F5 Distributed Cloud",
+  "Fastly",
+  "Fly.io",
+  "Fortinet FortiWeb",
+  "Gcore",
+  "Google Cloud Load Balancing",
+  "Huawei Cloud WAF",
+  "HUMAN (PerimeterX)",
+  "Imperva",
+  "Kasada",
+  "KeyCDN",
+  "Link11 Secure CDN",
+  "Link11 WAAP",
+  "ModSecurity",
+  "Netlify",
+  "NetScaler ADC",
+  "NetScaler Web App Firewall",
+  "NSFOCUS WAF",
+  "Oracle WAF",
+  "Qrator Labs",
+  "QUIC.cloud",
+  "Radware",
+  "SiteLock",
+  "SonicWall",
+  "Sucuri",
+  "Tencent EdgeOne",
+  "Varnish",
+  "Vercel",
+  "Wallarm",
+  "Wordfence"
+ ],
+ "run": {
+  "result_fields": [
+   "baseline",
+   "delay",
+   "placements",
+   "planned",
+   "rows",
+   "skipped_placements",
+   "stopped",
+   "waited_seconds",
+   "waits"
+  ],
+  "row_fields": [
+   "category",
+   "cwe",
+   "cve",
+   "id",
+   "payload_display",
+   "payload_raw",
+   "status",
+   "http_code",
+   "reason",
+   "vendor",
+   "reached_app",
+   "dropped",
+   "error_signature_matched",
+   "placement"
+  ],
+  "summary_fields": [
+   "total",
+   "planned",
+   "blocked",
+   "passed",
+   "errors",
+   "rate_limited",
+   "reached_app",
+   "dropped",
+   "usable",
+   "blocked_pct",
+   "passed_pct",
+   "coverage"
+  ]
+ }
+}
