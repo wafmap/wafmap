@@ -742,11 +742,11 @@ def test_gui_terminal_lines_carry_no_control_characters(capsys):
     assert "warning: GET /[2J]0;ownedx fake line (404)" in err
 
 
-def test_the_page_footer_links_to_github_and_names_the_version():
+def test_the_page_footer_links_to_the_website_and_names_the_version():
     from wafmap import __version__
     page = gui.page_html()
     assert '<footer class="foot">' in page
-    assert 'href="https://github.com/wafmap/wafmap"' in page
+    assert 'href="https://wafmap.com"' in page
     assert 'rel="noopener noreferrer"' in page
     assert f"wafmap {__version__}" in page
     assert "{{VERSION}}" not in page
