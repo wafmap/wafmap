@@ -7,7 +7,8 @@ try:
 except _metadata.PackageNotFoundError:  # pragma: no cover - running from a source tree
     __version__ = "dev"
 
-PROJECT_URL = "https://github.com/wafmap/wafmap"
+PROJECT_URL = "https://github.com/wafmap/wafmap"  # source code and issues
+WEBSITE_URL = "https://wafmap.com"
 
 
 def user_agent(context: str = "") -> str:

@@ -10,7 +10,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from . import PROJECT_URL, __version__
+from . import WEBSITE_URL, __version__
 from .discovery import vendor_label
 
 _STYLE = """
@@ -130,7 +130,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 </header>
 {content}
 <footer>
-<span>Made with wafmap {version} (<a href="{project_url}">{project_host}</a>). The JSON export has every field.</span>
+<span>Made with wafmap {version} (<a href="{website_url}">{website_host}</a>). The JSON export has every field.</span>
 <span>Only test sites you are authorised to test.</span>
 </footer>
 </main>
@@ -176,7 +176,7 @@ def render_html_report(data: Dict[str, Any]) -> str:
     title = f"wafmap {kind.lower()}: {data.get('target', '')}"
     return HTML_TEMPLATE.format(title=_e(title), style=_STYLE, logo=_logo(), kind=_e(kind),
                                 timestamp=_e(stamp), content=content, version=_e(__version__),
-                                project_url=_e(PROJECT_URL), project_host=_e(PROJECT_URL.split("://", 1)[1]))
+                                website_url=_e(WEBSITE_URL), website_host=_e(WEBSITE_URL.split("://", 1)[1]))
 
 
 def _e(value: Any) -> str:

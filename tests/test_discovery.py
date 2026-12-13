@@ -1085,7 +1085,7 @@ def test_html_report_is_self_contained_with_the_logo_inline():
 
     assert '<svg role="img" aria-label="wafmap"' in page
     assert not re.search(r'\ssrc=|<link\b|@import|url\(', page)  # nothing is fetched when the report opens
-    assert re.findall(r'\shref="([^"]*)"', page) == ["https://github.com/wafmap/wafmap"]  # the one link: the footer's
+    assert re.findall(r'\shref="([^"]*)"', page) == ["https://wafmap.com"]  # the one link: the footer's
 
 
 def test_html_report_lists_payloads_that_got_through_first_and_shows_line_breaks():
@@ -1400,7 +1400,7 @@ def test_signature_report_shortens_long_payloads_and_fixes_column_widths():
 
 
 def test_report_footer_links_to_the_project():
-    from wafmap import PROJECT_URL, report
+    from wafmap import WEBSITE_URL, report
 
     html = report.render_html_report({"command": "discover", "target": "https://site.test", "detected": []})
-    assert f'<a href="{PROJECT_URL}">github.com/wafmap/wafmap</a>' in html
+    assert f'<a href="{WEBSITE_URL}">wafmap.com</a>' in html
