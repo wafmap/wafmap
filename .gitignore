@@ -175,3 +175,12 @@ cython_debug/
 
 # Notes for Claude Code: kept locally, never committed
 CLAUDE.md
+
+# Local wafmap output and brand assets: never committed (reports name the sites tested)
+report*.html
+report*.json
+wafmap-*.html
+wafmap-*.json
+wafmap-*.csv
+*.zip
+brand-kit/
