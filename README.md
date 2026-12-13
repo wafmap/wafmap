@@ -8,14 +8,18 @@
 [![Python](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/)
 [![License: FSL-1.1-ALv2](https://img.shields.io/badge/license-FSL--1.1--ALv2-blue.svg)](https://fsl.software/)
 
-**Map the CDN, WAF and bot protection in front of a site.**
+**Check what your web perimeter actually enforces.**
 
-wafmap tells you which vendors protect a website, which attack payloads get past its WAF, and whether it rate-limits traffic. Use it from the terminal or in your browser.
+You have a CDN, a WAF, maybe bot protection. wafmap shows you, from the outside, what they really do: which vendors are in front of a site, which attack payloads they stop and which get through, and whether rate limits kick in. It shows the evidence behind every result and says plainly when a result is uncertain.
+
+**Discover. Assess. Validate.** Vendor-independent and run from your own machine, in the terminal or your browser.
 
 - [How it works](#how-it-works)
+- [Why wafmap](#why-wafmap)
 - [Install](#install)
 - [Quick start](#quick-start)
 - [Commands](#commands)
+- [Reading the results](#reading-the-results)
 - [Web interface](#web-interface)
 - [Writing plugins](#writing-plugins)
 - [Development](#development)
@@ -30,6 +34,25 @@ wafmap tells you which vendors protect a website, which attack payloads get past
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/wafmap/wafmap/main/assets/dark/how-it-works.svg">
   <img src="https://raw.githubusercontent.com/wafmap/wafmap/main/assets/light/how-it-works.svg" alt="How wafmap works: discover names the vendors, signatures shows which attack payloads get past the WAF, rate-limit shows when the site starts limiting" width="880">
 </picture>
+
+## Why wafmap
+
+A WAF that is deployed isn't necessarily a WAF that blocks. Rules get switched to log-only, new endpoints sit behind a different edge, and a body format slips past checks the query string gets. wafmap gives you a quick, repeatable way to see what is actually enforced, without access to the WAF's settings.
+
+| Principle | In practice |
+|---|---|
+| **Vendor-independent** | The same tests and the same verdicts whichever CDN or WAF is in front. wafmap isn't affiliated with any vendor it detects. |
+| **Evidence, not guesses** | Each vendor is *confirmed* or only *possible*, and `-v` shows the headers, cookies, DNS or IP ranges behind it. Each payload result records the HTTP status and the reason for its verdict. |
+| **Honest about uncertainty** | Inconclusive results are reported as inconclusive. A payload that reached the app is flagged separately from one that got through. Drops are counted separately, too. |
+| **Outside-in and lightweight** | It runs from your machine and sends ordinary HTTP requests. No agent, no account, no access to the site's configuration. |
+| **Repeatable** | The same plugins every run, JSON and HTML reports, and `-y` for scripts, so you can compare before and after a change. |
+| **Safe by design** | It asks you to confirm you're authorised, never sends a payload on to another site, caps rate-limit tests, and leaves out test strings for CVEs that are still being exploited. |
+
+### What wafmap is not
+
+- **Not a vulnerability scanner.** It checks what your perimeter blocks, not whether the application behind it is vulnerable. Use a scanner or a penetration test for that.
+- **Not an exploitation tool.** Payloads are detection strings a WAF signature should catch, not working exploits.
+- **Not a replacement for your vendor's own testing.** It shows what reaches the site from the outside, which complements the vendor's rule and log views.
 
 ## Install
 
@@ -144,6 +167,17 @@ Extra headers and cookies go only to the target's own host and port: a redirect 
 | NemesIIS (CVE-2026-142748) | Akamai: rule 3000993 ([Akamai](https://www.akamai.com/blog/security-research/cve-2026-142748-unauthenticated-rce-nemesiis)). Azure WAF: the custom rule in Microsoft's advisory. Other WAFs: the vendor's ruleset changelog or support. | Install Microsoft's 8 December 2026 update. Classic ASP.NET on .NET Framework is affected, ASP.NET Core is not |
 
 A WAF rule only buys time until the server is patched. A blocked request doesn't show that the server is patched, or that it wasn't compromised before the rule arrived.
+
+## Reading the results
+
+- **Blocked** means the WAF, or something in front of the site, refused the payload. It doesn't prove the application is safe: another payload, placement or encoding might get through.
+- **Got through** means the payload reached the site without being refused. It doesn't prove the application is vulnerable, only that the perimeter didn't stop it.
+- **Reached app** means the application answered with an error that matches the attack, so the payload got all the way to it. Look at these first.
+- **Dropped:** some WAFs block by closing the connection instead of answering. wafmap counts a dropped connection as blocked and reports how many there were. A site that goes down during a run causes drops too, so check the site is still up when the number is high.
+- **Coverage** (HIGH, MEDIUM or LOW) is the share of answered payloads that were blocked: 80% or more is HIGH, 50% or more is MEDIUM. Payloads that errored or were rate-limited don't count either way.
+- **Possible** vendors are based on weaker signals. Treat them as leads to check, not findings.
+
+Results describe one site, from one place, at one time. Run the same test again after a change to compare.
 
 ## Web interface
 
