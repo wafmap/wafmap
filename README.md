@@ -263,6 +263,8 @@ pytest -q
 
 To report a bug or suggest a change, open an issue first.
 
+To report a security problem in wafmap itself, don't open a public issue: use [Report a vulnerability](https://github.com/wafmap/wafmap/security/advisories/new) on the Security tab, which only the maintainer can see.
+
 ## Troubleshooting
 
 | Problem | Fix |
