@@ -52,13 +52,13 @@ docker pull ghcr.io/wafmap/wafmap
 Everything after the image name goes to `wafmap`:
 
 ```bash
-docker run --rm -it ghcr.io/wafmap/wafmap discover example.com
+docker run --rm -it ghcr.io/wafmap/wafmap discover testme.wafmap.com
 ```
 
 To keep a report, mount a folder on `/work`. On Linux, also add `--user "$(id -u):$(id -g)"` so the container can write the file and it belongs to you:
 
 ```bash
-docker run --rm -it -v "$PWD:/work" ghcr.io/wafmap/wafmap signatures example.com --html report.html
+docker run --rm -it -v "$PWD:/work" ghcr.io/wafmap/wafmap signatures testme.wafmap.com --html report.html
 ```
 
 For the web interface, run `gui`, then open the address it prints. That address includes an access token, which is the login:
