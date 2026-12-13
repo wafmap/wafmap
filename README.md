@@ -69,6 +69,8 @@ docker run --rm -it -p 127.0.0.1:8000:8000 ghcr.io/wafmap/wafmap gui
 
 Keep the `127.0.0.1:` in `-p`, so only your own machine can reach the web UI.
 
+To use attack plugins of your own, mount their folder and point `WAFMAP_PLUGINS` at it: add `-v ~/my-plugins:/plugins:ro -e WAFMAP_PLUGINS=/plugins` to either command.
+
 To build the image yourself, run `docker build -t wafmap .` in a clone of this repository, then use `wafmap` in place of `ghcr.io/wafmap/wafmap`.
 
 ## Quick start
@@ -118,6 +120,7 @@ Useful options:
 | `-u random` | `discover`, `signatures` | Send a real browser User-Agent instead of the default, which names wafmap and its version (`wafmap-1.0.0`) |
 | `--only SQL_Injection,XSS_INLINE` | `signatures` | Run only these attack categories |
 | `--delay 2` | `signatures` | Pause 2 s between payloads, for sites that rate-limit |
+| `--plugins DIR` | `signatures` | Also load attack plugins from your own folder, such as private ones you keep outside wafmap. For the web UI, `wafmap-gui --plugins DIR` or the `WAFMAP_PLUGINS` setting |
 | `--placement all` | `signatures` | Send each payload in the query string, a form body, a JSON body, a cookie and the Referer header (or a list such as `query,json`), and compare how much each one blocks. WAFs often check JSON bodies and cookies less closely |
 | `--rps 20 --window 10` | `rate-limit` | 20 requests per second for 10 seconds |
 | `-H 'Authorization: Bearer …'` | all | Add a header to every request (repeat for more), for pages behind a login |
@@ -203,7 +206,8 @@ mitre_ttps:
   - "T1190: Exploit Public-Facing Application"
 request:
   param: "q"                      # query parameter (default "q"),
-                                  # or header: User-Agent, location: path, method: POST
+                                  # or header: User-Agent, location: path, method: POST,
+                                  # or method: POST with multipart: (fields, file) and cookies:
 match_criteria:
   error_signatures:               # app error text: the payload reached the app
     - "<error message the app prints>"
@@ -214,6 +218,10 @@ payloads:
 ```
 
 Only add strings a WAF signature should block, not ordinary paths or requests.
+
+A payload can carry its own `request:` settings, which override the category's for that payload. For a multipart upload, `multipart:` takes `fields:` (name: value) and an optional `file:` (`field`, `filename`, `content`, `type`), with `{payload}` marking where the payload goes, plus `cookies:` (name: value) if needed.
+
+Plugins you don't want to share can stay in a folder of your own: load it with `--plugins DIR`.
 
 wafmap leaves out test strings for recently disclosed CVEs that are still being exploited: a string a WAF would block for them is close to a working exploit. Such a CVE is added once its vendor publishes a test request that triggers the rule without exploiting anything, or once it is old, patched and its test strings are widely published, as with Log4Shell. Until then, [check your WAF's own rules](#checking-coverage-for-recent-cves).
 

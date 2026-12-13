@@ -63,7 +63,7 @@ PLACEMENTS = ("query", "form", "json", "cookie", "header")
 PLACEMENT_HEADER = "Referer"
 PLACEMENT_NAMES = {
     "query": "Query string", "form": "Form body", "json": "JSON body",
-    "cookie": "Cookie", "header": f"{PLACEMENT_HEADER} header", "path": "URL path",
+    "cookie": "Cookie", "header": f"{PLACEMENT_HEADER} header", "path": "URL path", "multipart": "Multipart upload",
 }
 
 
@@ -101,6 +101,8 @@ def own_placement(plugin: dict) -> str:
     request = plugin.get("request") or {}
     if request.get("header"):
         return f"header:{request['header']}"
+    if request.get("multipart"):
+        return "multipart"
     if str(request.get("method", "GET")).upper() == "POST":
         return "form"
     if request.get("location") == "path":
@@ -184,11 +186,44 @@ def plugin_names(plugins: List[dict]) -> List[str]:
     return sorted(str(p.get("name")) for p in plugins if isinstance(p, dict) and p.get("name"))
 
 
+def payload_plugin(plugin: dict, payload: dict) -> dict:
+    """The plugin as one payload sends it: a payload's own `request` settings override the plugin's."""
+    own = payload.get("request")
+    if not isinstance(own, dict) or not own:
+        return plugin
+    return {**plugin, "request": {**(plugin.get("request") or {}), **own}}
+
+
+def count_requests(plugins: List[dict], placements: List[str]) -> int:
+    """How many payload requests a run sends: each payload once per placement it can go in."""
+    return sum(len(placements_for(payload_plugin(p, pa), placements))
+               for p in plugins for pa in p.get("payloads") or [])
+
+
+def _multipart(spec: dict, value: str) -> list:
+    """Form fields and an optional file part for a multipart POST; "{payload}" in any of them is the payload."""
+    put = lambda text: str(text).replace("{payload}", value)
+    parts = [(put(name), (None, put(field))) for name, field in (spec.get("fields") or {}).items()]
+    upload = spec.get("file")
+    if isinstance(upload, dict):
+        parts.append((put(upload.get("field", "file")),
+                      (put(upload.get("filename", "wafmap.txt")), put(upload.get("content", "wafmap")).encode("utf-8"),
+                       str(upload.get("type", "text/plain")))))
+    return parts
+
+
 def _send(session, url: str, plugin: dict, value: str, timeout: int):
     """Send one payload where the plugin says: a query parameter (default), a header, the path or a POST body."""
     request = plugin.get("request") or {}
     method = str(request.get("method", "GET")).upper()
     param = request.get("param")
+    cookies = {str(k): str(v).replace("{payload}", value) for k, v in (request.get("cookies") or {}).items()} or None
+    if request.get("multipart"):
+        if method != "POST":
+            raise ValueError("multipart requests are sent with POST")
+        return session.post(url, files=_multipart(request["multipart"], value), cookies=cookies, timeout=timeout)
+    if cookies:
+        raise ValueError("request cookies are only supported with multipart")
     if request.get("header"):
         return session.get(url, headers={str(request["header"]): value}, timeout=timeout)
     if method == "POST":
@@ -392,7 +427,7 @@ def run_signature_test(
     placements = list(placements or ["query"])
     delay = max(0.0, min(float(delay or 0), MAX_DELAY))
     baseline = baseline_request(session, url, timeout)
-    planned = sum(len(p.get("payloads") or []) * len(placements_for(p, placements)) for p in plugins)
+    planned = count_requests(plugins, placements)
     result = {"baseline": baseline, "rows": [], "stopped": None, "planned": planned,
               "delay": delay, "waits": 0, "waited_seconds": 0.0, "placements": placements,
               "skipped_placements": {}}
@@ -412,8 +447,7 @@ def run_signature_test(
     skipped = result["skipped_placements"]
     if skipped:
         placements = [pl for pl in placements if pl not in skipped]
-        result["planned"] = planned = sum(
-            len(p.get("payloads") or []) * len(placements_for(p, placements)) for p in plugins)
+        result["planned"] = planned = count_requests(plugins, placements)
         if on_planned:
             on_planned(planned)
         if not placements:
@@ -425,8 +459,9 @@ def run_signature_test(
 
     in_a_row = 0
     match_block = block_page_matcher()
-    for plugin, payload, placement in [(pl, pa, where) for pl in plugins for pa in pl.get("payloads") or []
-                                       for where in placements_for(pl, placements)]:
+    for plugin, payload, placement in [(payload_plugin(pl, pa), pa, where) for pl in plugins
+                                       for pa in pl.get("payloads") or []
+                                       for where in placements_for(payload_plugin(pl, pa), placements)]:
         if should_stop and should_stop():
             return stopped_by_user()
         if delay and not _pause(delay, should_stop):

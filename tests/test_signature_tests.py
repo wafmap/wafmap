@@ -422,3 +422,50 @@ def test_on_planned_reports_requests_and_lowers_after_a_skip():
     signature_tests.run_signature_test("https://site.test/", [_SQLI, _UA], _PlacedSession(post_status=403),
                                        placements=list(signature_tests.PLACEMENTS), on_planned=planned.append)
     assert planned == [6, 4]  # 5 placements + 1 User-Agent, then form and JSON skipped
+
+
+class _RecordingSession:
+    def __init__(self):
+        self.calls = []
+
+    def get(self, url, params=None, timeout=5, headers=None):
+        self.calls.append(("GET", url, params))
+        return _Answer(200)
+
+    def post(self, url, data=None, json=None, files=None, cookies=None, timeout=5):
+        self.calls.append(("POST", url, files, cookies))
+        return _Answer(200)
+
+
+def test_multipart_payloads_with_their_own_request_settings():
+    plugin = {"name": "UPLOADS", "request": {"method": "POST"}, "payloads": [
+        {"id": "field", "payload": "v1", "request": {"cookies": {"SID": "x"},
+                                                    "multipart": {"fields": {"F": "{payload}"}}}},
+        {"id": "name", "payload": "n.txt", "request": {"multipart": {"file": {"field": "up", "filename": "{payload}"}}}}]}
+    session = _RecordingSession()
+    run = signature_tests.run_signature_test("https://site.test/", [plugin], session,
+                                             placements=list(signature_tests.PLACEMENTS))
+    assert run["planned"] == 2 and [r["placement"] for r in run["rows"]] == ["multipart", "multipart"]
+    posts = [c for c in session.calls if c[0] == "POST"]
+    assert posts[0][2] == [("F", (None, "v1"))] and posts[0][3] == {"SID": "x"}
+    assert posts[1][2] == [("up", ("n.txt", b"wafmap", "text/plain"))] and posts[1][3] is None
+    assert signature_tests.placement_name("multipart") == "Multipart upload"
+
+
+def test_count_requests_uses_each_payloads_own_settings():
+    plugin = {"name": "MIX", "payloads": [{"id": "a", "payload": "x"},
+                                         {"id": "b", "payload": "y", "request": {"location": "path"}}]}
+    assert signature_tests.count_requests([plugin], ["query", "json"]) == 3
+
+
+def test_extra_plugin_folders_are_loaded(tmp_path, monkeypatch):
+    from wafmap import plugins
+
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir(); two.mkdir()
+    (one / "a.yaml").write_text("name: PRIVATE_A\npayloads:\n  - {id: x, payload: x}\n", encoding="utf-8")
+    (two / "b.yaml").write_text("name: PRIVATE_B\npayloads:\n  - {id: y, payload: y}\n", encoding="utf-8")
+    monkeypatch.setattr(plugins, "extra_dirs", [str(one)])
+    monkeypatch.setenv(plugins.PLUGINS_ENV, str(two))
+    names = [p["name"] for p in plugins.load_attack_plugins()]
+    assert names[-2:] == ["PRIVATE_A", "PRIVATE_B"] and "SQL_Injection" in names

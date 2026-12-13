@@ -823,6 +823,10 @@ def _render_test_results(url: str, rows: List[dict], verbose: bool) -> None:
              help="Also show the HTTP status code of each response.")
 @click.option("-u", "--user-agent", "user_agent", metavar="UA", default=None,
              help="User-Agent to send. 'random' picks a real browser one.")
+@click.option("--plugins", "plugin_dirs", metavar="DIR", multiple=True,
+             type=click.Path(exists=True, file_okay=False, dir_okay=True),
+             help="Also load attack plugins (YAML) from this folder, e.g. private ones you keep outside "
+                  "wafmap. Repeatable. The WAFMAP_PLUGINS setting does the same.")
 @click.option("--only", "only_plugins", metavar="CATEGORIES", default="",
              help="Comma-separated attack categories to run, e.g. SQL_Injection,XSS_INLINE. "
                   "Default: all.")
@@ -851,7 +855,7 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
                only_plugins: str, sort_column: str, timeout: int, delay: float,
                html: Optional[str], json: Optional[str], yes: bool,
                headers: tuple = (), cookie: Optional[str] = None, proxy: Optional[str] = None,
-               placements: Optional[List[str]] = None):
+               placements: Optional[List[str]] = None, plugin_dirs: tuple = ()):
     """Send attack payloads to URL and report which ones get through.
 
     Each payload is a real attack string (SQL injection, XSS, path traversal
@@ -874,6 +878,13 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
         ui.warning("--sort-by code requires --verbose; sorting by category instead.")
         sort_column = "category"
 
+    from wafmap import plugins as plugin_loader
+
+    plugin_loader.extra_dirs = list(plugin_dirs)
+    missing = [d for d in plugin_loader.extra_plugin_dirs() if not os.path.isdir(d)]
+    if missing:
+        raise click.UsageError(f"Plugin folder not found: {', '.join(missing)} "
+                               f"(from --plugins or {plugin_loader.PLUGINS_ENV}).")
     plugins, plugin_warnings = sigtest.prepare_plugins(load_attack_plugins() or [])
     for warning in plugin_warnings:
         ui.warning(warning)
@@ -890,9 +901,11 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
 
     placements = placements or ["query"]
     payloads = sum(len(p.get("payloads") or []) for p in plugins)
-    total_payloads = sum(len(p.get("payloads") or []) * len(sigtest.placements_for(p, placements)) for p in plugins)
+    total_payloads = sigtest.count_requests(plugins, placements)
     categories = len(plugins)
+    extra = plugin_loader.extra_plugin_dirs()
     target_rows = [("Target", ui.clean(url))] + _request_option_rows(options) + \
+        ([("Plugins from", ui.clean(", ".join(extra)))] if extra else []) + \
         [("Payloads", f"{payloads} in {categories} categor{'y' if categories == 1 else 'ies'}")]
     if placements != ["query"]:
         target_rows.append(("Sent in", ", ".join(sigtest.placement_name(pl) for pl in placements)

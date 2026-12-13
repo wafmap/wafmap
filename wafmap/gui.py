@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import os
 import random
 import re
 import secrets
@@ -701,7 +702,7 @@ HTML_PAGE = r"""<!doctype html>
     const STATUS = { BLOCKED: ["blocked", "Blocked"], PASSED: ["passed", "Got through"],
                      RATE_LIMITED: ["error", "Rate limited"], ERROR: ["error", "No answer"] };
 
-    const PLACES = { query: "Query string", form: "Form body", json: "JSON body", cookie: "Cookie", header: "Referer header", path: "URL path" };
+    const PLACES = { query: "Query string", form: "Form body", json: "JSON body", cookie: "Cookie", header: "Referer header", path: "URL path", multipart: "Multipart upload" };
     const placeName = (p) => String(p || "query").startsWith("header:") ? String(p).slice(7) + " header" : (PLACES[p] || p);
     let testPlaced = false;
 
@@ -1133,7 +1134,7 @@ def check_request(command: str, payload: Dict[str, Any]) -> int:
             raise BadInput(str(exc)) from None
         selected = _select_plugins(payload)[0]
         placements = sigtest.parse_placements(places or ["query"])
-        return sum(len(p.get("payloads") or []) * len(sigtest.placements_for(p, placements)) for p in selected)
+        return sigtest.count_requests(selected, placements)
     if command == "rate-limit":
         window = _int_field(payload, "window", 5, 1, MAX_RUNTIME_SECONDS,
                             f"The time window must be between 1 and {MAX_RUNTIME_SECONDS} seconds.")
@@ -1567,9 +1568,20 @@ def main(argv: Optional[List[str]] = None) -> None:
     parser.add_argument("-y", "--yes", action="store_true",
                         help="Keep the authorisation boxes ticked between runs instead of asking each time. "
                              "You still need authorisation for every site you test.")
+    parser.add_argument("--plugins", metavar="DIR", action="append", default=[],
+                        help="Also load attack plugins from this folder (repeatable). WAFMAP_PLUGINS does the same.")
     parser.add_argument("-v", "--verbose", action="store_true", help="Print a line for every request the browser makes.")
     parser.add_argument("--debug", action="store_true", help="Add the Python traceback to internal errors.")
     args = parser.parse_args(argv)
+
+    from . import plugins as plugin_loader
+
+    plugin_loader.extra_dirs = list(args.plugins)
+    missing = [d for d in plugin_loader.extra_plugin_dirs() if not os.path.isdir(d)]
+    if missing:
+        sys.exit(f"Plugin folder not found: {', '.join(missing)} (from --plugins or {plugin_loader.PLUGINS_ENV}).")
+    if plugin_loader.extra_plugin_dirs():
+        print("Also loading attack plugins from " + ", ".join(plugin_loader.extra_plugin_dirs()), file=sys.stderr)
 
     if args.container:
         if args.host is not None:

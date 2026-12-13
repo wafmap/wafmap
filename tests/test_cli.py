@@ -307,3 +307,16 @@ def test_signatures_placement_option(monkeypatch):
     assert "By placement" in result.output and "JSON body" in result.output and "skipped" in result.output
     bad = CliRunner().invoke(cli_module.cli, ["signatures", "site.test", "--placement", "body", "-y"])
     assert bad.exit_code == 2 and "Unknown placement: body" in bad.output
+
+
+def test_signatures_plugins_option_needs_an_existing_folder(monkeypatch, tmp_path):
+    cli_module = _import_cli_module(monkeypatch)
+    from wafmap import plugins
+
+    monkeypatch.setattr(plugins, "extra_dirs", [])
+    monkeypatch.delenv(plugins.PLUGINS_ENV, raising=False)
+    bad = CliRunner().invoke(cli_module.cli, ["signatures", "site.test", "--plugins", str(tmp_path / "nope"), "-y"])
+    assert bad.exit_code == 2 and "does not exist" in bad.output
+    monkeypatch.setenv(plugins.PLUGINS_ENV, str(tmp_path / "missing"))
+    bad = CliRunner().invoke(cli_module.cli, ["signatures", "site.test", "-y"])
+    assert bad.exit_code == 2 and "Plugin folder not found" in bad.output
