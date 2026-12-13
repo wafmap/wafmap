@@ -202,6 +202,7 @@ One file per category. Each payload needs a unique `id`:
 name: Example_Category
 description: What this category tests
 cwe: "Example weakness (CWE-000)"
+cve: CVE-0000-00000               # optional; a list if it covers several, or per payload
 mitre_ttps:
   - "T1190: Exploit Public-Facing Application"
 request:

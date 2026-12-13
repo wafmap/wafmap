@@ -1404,3 +1404,14 @@ def test_report_footer_links_to_the_project():
 
     html = report.render_html_report({"command": "discover", "target": "https://site.test", "detected": []})
     assert f'<a href="{WEBSITE_URL}">wafmap.com</a>' in html
+
+
+def test_signature_report_lists_each_cve_under_the_category():
+    from wafmap import report
+
+    data = {"command": "signatures", "target": "https://site.test",
+            "summary": {"total": 1, "planned": 1, "blocked": 1, "passed": 0, "errors": 0, "rate_limited": 0, "usable": 1},
+            "results": [["PHP2SHELL", "CWE-416", "a", "x", "BLOCKED", 403, "HTTP 403", "multipart",
+                         "CVE-2026-109618, CVE-2026-109619"]]}
+    html = report.render_html_report(data)
+    assert '<div class="small cve">CVE-2026-109618</div><div class="small cve">CVE-2026-109619</div>' in html

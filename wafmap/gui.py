@@ -216,6 +216,7 @@ HTML_PAGE = r"""<!doctype html>
     th { font-weight: 500; color: var(--muted); background: var(--plate); position: sticky; top: 0; }
     td.mono { font-family: var(--mono); font-size: .82rem; overflow-wrap: anywhere; }
     td.muted { color: var(--muted); }
+    .cve { display: block; color: var(--muted); font-size: .78rem; white-space: nowrap; }
     td.num { text-align: right; font-variant-numeric: tabular-nums; }
     tr.group-start td { border-top: 1px solid var(--line-strong); }
     .weak { color: var(--muted); font-size: .75rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; margin-left: 6px; }
@@ -719,6 +720,7 @@ HTML_PAGE = r"""<!doctype html>
           const why = r.reason && r.reason !== code ? r.reason : "";  // only when it says more than the status
           return '<tr class="row-' + cls + '"><td class="c-result"><span class="tag ' + cls + '">' + text + "</span>" + app +
             '</td><td class="c-cat" title="' + esc(r.cwe) + '">' + esc(catLabel(r.category)) +
+            (r.cve ? String(r.cve).split(", ").map((c) => '<span class="cve">' + esc(c) + "</span>").join("") : "") +
             '</td><td class="mono c-payload">' + esc(shown(r.payload_raw || r.payload_display)) +
             (testPlaced ? '</td><td class="c-cat">' + esc(placeName(r.placement)) : "") +
             '</td><td class="muted c-resp">' + esc(code) + (why ? (code ? "<br>" : "") + esc(why) : "") + "</td></tr>";
@@ -1215,7 +1217,7 @@ def export_shape(data: Dict[str, Any]) -> Dict[str, Any]:
     if data.get("command") != "test":
         return data
     rows = [[r.get("category"), r.get("cwe"), r.get("id"), r.get("payload_raw", r.get("payload_display")),
-             r.get("status"), r.get("http_code"), r.get("reason"), r.get("placement", "query")]
+             r.get("status"), r.get("http_code"), r.get("reason"), r.get("placement", "query"), r.get("cve", "")]
             for r in data.get("results") or []]
     return {**data, "command": "signatures", "results": rows}
 

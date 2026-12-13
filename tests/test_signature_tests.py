@@ -469,3 +469,10 @@ def test_extra_plugin_folders_are_loaded(tmp_path, monkeypatch):
     monkeypatch.setenv(plugins.PLUGINS_ENV, str(two))
     names = [p["name"] for p in plugins.load_attack_plugins()]
     assert names[-2:] == ["PRIVATE_A", "PRIVATE_B"] and "SQL_Injection" in names
+
+
+def test_cve_ids_come_from_the_payload_or_the_category():
+    plugin = {"name": "X", "cve": ["cve-2026-1", "CVE-2026-2"]}
+    assert signature_tests.cve_ids(plugin) == ["CVE-2026-1", "CVE-2026-2"]
+    assert signature_tests.cve_ids(plugin, {"cve": "CVE-2021-44228"}) == ["CVE-2021-44228"]
+    assert signature_tests.cve_ids({"name": "Y"}, {}) == []

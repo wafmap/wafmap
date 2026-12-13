@@ -725,6 +725,14 @@ _COVERAGE_TEXT = {
 _HEADLINE_COLOUR = {"through": ui.THROUGH, "defense": ui.DEFENSE, "unknown": ui.CAUTION}
 
 
+def _cve_short(cve: str) -> str:
+    """CVE IDs for the terminal table: "CVE-2026-1, CVE-2026-2" becomes "CVE-2026-1/2" to save width."""
+    ids = [part.strip() for part in str(cve or "").split(",") if part.strip()]
+    if len(ids) > 1 and all(i.count("-") == 2 and i.rsplit("-", 1)[0] == ids[0].rsplit("-", 1)[0] for i in ids):
+        return ids[0] + "".join("/" + i.rsplit("-", 1)[1] for i in ids[1:])
+    return ", ".join(ids)
+
+
 def _cwe_short(cwe: str) -> str:
     match = re.search(r"CWE-\d+", str(cwe or ""))
     return match.group(0) if match else (cwe or "")
@@ -796,8 +804,9 @@ def _print_by_placement(summary: dict, skipped: dict) -> None:
 def _render_test_results(url: str, rows: List[dict], verbose: bool) -> None:
     ui.heading("Results")
     placed = len({row.get("placement", "query") for row in rows}) > 1
-    headers = (["Category", "CWE", "Payload"] + (["Sent in"] if placed else []) + ["Result"]
-               + (["HTTP", "Why"] if verbose else []))
+    with_cve = any(row.get("cve") for row in rows)
+    headers = (["Category", "CWE"] + (["CVE"] if with_cve else []) + ["Payload"]
+               + (["Sent in"] if placed else []) + ["Result"] + (["HTTP", "Why"] if verbose else []))
     body = []
     for row in rows:
         result = ui.result_label(row["status"])
@@ -805,8 +814,9 @@ def _render_test_results(url: str, rows: List[dict], verbose: bool) -> None:
             result += click.style(", reached app", fg=ui.THROUGH)
         elif row.get("vendor"):
             result += ui.dim(f", {row['vendor']}")
-        cells = [row["category"], ui.dim(_cwe_short(row["cwe"])),
-                 ui.truncate(row.get("payload_raw") or row["payload_display"], 48)]
+        cells = ([row["category"], ui.dim(_cwe_short(row["cwe"]))]
+                 + ([ui.dim(_cve_short(row.get("cve", "")))] if with_cve else [])
+                 + [ui.truncate(row.get("payload_raw") or row["payload_display"], 48)])
         if placed:
             cells.append(sigtest.placement_name(row.get("placement", "query")))
         cells.append(result)
@@ -814,7 +824,7 @@ def _render_test_results(url: str, rows: List[dict], verbose: bool) -> None:
             cells += [str(row["http_code"]), ui.dim(ui.truncate(row.get("reason", ""), 70))]
         body.append(cells)
     # With -v the reason column gives way first, so payloads stay readable.
-    ui.table(headers, body, shrink=len(headers) - 1 if verbose else 2)
+    ui.table(headers, body, shrink=len(headers) - 1 if verbose else headers.index("Payload"))
 
 
 @cli.command(short_help="Send attack payloads and see which ones get past the WAF.")
@@ -970,6 +980,7 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
                 row["http_code"],
                 row["reason"],
                 row.get("placement", "query"),
+                row.get("cve", ""),
             ]
             for row in sorted_rows
         ],

@@ -320,3 +320,14 @@ def test_signatures_plugins_option_needs_an_existing_folder(monkeypatch, tmp_pat
     monkeypatch.setenv(plugins.PLUGINS_ENV, str(tmp_path / "missing"))
     bad = CliRunner().invoke(cli_module.cli, ["signatures", "site.test", "-y"])
     assert bad.exit_code == 2 and "Plugin folder not found" in bad.output
+
+
+def test_cve_column_is_shown_only_when_a_result_has_one(capsys):
+    from wafmap import cli as cli_mod
+
+    row = {"category": "PHP2SHELL", "cwe": "CWE-416", "id": "a", "payload_display": "x", "payload_raw": "x",
+           "status": "BLOCKED", "http_code": 403, "reason": "HTTP 403", "placement": "query"}
+    cli_mod._render_test_results("https://site.test", [dict(row)], verbose=False)
+    assert "CVE" not in capsys.readouterr().out
+    cli_mod._render_test_results("https://site.test", [dict(row, cve="CVE-2026-109618, CVE-2026-109619")], verbose=False)
+    assert "CVE-2026-109618/109619" in capsys.readouterr().out

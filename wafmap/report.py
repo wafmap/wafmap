@@ -67,6 +67,9 @@ thead th { background: #F5F7FA; color: #4A5470; font-weight: 600; white-space: n
 tbody tr { border-top: 1px solid #E4E8EF; }
 td code { font-size: 13px; overflow-wrap: anywhere; }
 table.fixed { table-layout: fixed; }
+table.fixed th, table.fixed td { padding-left: 10px; padding-right: 10px; }
+table.fixed td code { font-size: 12px; }
+.cve { white-space: nowrap; }
 .small { color: #5B6580; font-size: 13px; }
 .pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
 .pill.blocked { background: #E7EDFC; color: #2446AD; }
@@ -434,6 +437,12 @@ def _visible(payload: Any) -> str:
     return str(payload).replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
 
 
+def _cve_lines(cve: Any) -> str:
+    """One line per CVE ID, never broken inside an ID."""
+    ids = [part.strip() for part in str(cve or "").split(",") if part.strip()]
+    return "".join(f'<div class="small cve">{_e(i)}</div>' for i in ids)
+
+
 def _cwe_id(text: Any) -> str:
     match = re.search(r"CWE-\d+", str(text or ""))
     return match.group(0) if match else ("" if text in (None, "", "N/A") else str(text))
@@ -542,14 +551,14 @@ def _by_placement_html(summary: Dict[str, Any], skipped: Dict[str, str]) -> str:
             + _table(["Sent in", "Blocked", "Share"], rows, ["220px", "160px", ""]) + "</section>")
 
 
-def _result_parts(row: List[Any]) -> Tuple[Any, Any, Any, Any, Any, Any, Any]:
-    """(category, cwe, payload, status, http code, reason, placement) from a result row, old or new shape."""
+def _result_parts(row: List[Any]) -> Tuple[Any, Any, Any, Any, Any, Any, Any, Any]:
+    """(category, cwe, payload, status, http code, reason, placement, cve) from a result row, old or new shape."""
     if len(row) >= 6:
         category, cwe, _id, payload, status, http_code = row[:6]
         return (category, cwe, payload, status, http_code, (row[6] if len(row) > 6 else ""),
-                (row[7] if len(row) > 7 else "query"))
+                (row[7] if len(row) > 7 else "query"), (row[8] if len(row) > 8 else ""))
     category, _id, payload, status = row[:4]
-    return category, "", payload, status, (row[4] if len(row) > 4 else "N/A"), "", "query"
+    return category, "", payload, status, (row[4] if len(row) > 4 else "N/A"), "", "query", ""
 
 
 def _generate_test_html(data: Dict[str, Any]) -> str:
@@ -562,7 +571,7 @@ def _generate_test_html(data: Dict[str, Any]) -> str:
 
     placed = len({r[6] for r in results}) > 1
     rows = []
-    for category, cwe, payload, status, http_code, reason, placement in sorted(
+    for category, cwe, payload, status, http_code, reason, placement, cve in sorted(
             results, key=lambda r: _RESULT_ORDER.get(str(r[3]), 9)):
         word, css = _RESULT_WORDS.get(str(status), (str(status), ""))
         code = f"HTTP {http_code}" if str(http_code).isdigit() else str(http_code)
@@ -570,11 +579,12 @@ def _generate_test_html(data: Dict[str, Any]) -> str:
         why = f'<div class="small">{_e(reason)}</div>' if reason and str(reason) != code else ""
         where = f"<td>{_e(sigtest.placement_name(str(placement)))}</td>" if placed else ""
         rows.append(f'<tr><td><span class="pill {css}">{_e(word)}</span></td>'
-                    f'<td>{_e(_category_name(category))}<div class="small">{_e(_cwe_id(cwe))}</div></td>'
+                    f'<td>{_e(_category_name(category))}<div class="small">{_e(_cwe_id(cwe))}</div>{_cve_lines(cve)}</td>'
                     f"<td>{shown}</td>{where}<td>{_e(code)}{why}</td></tr>")
     headers = ["Result", "Category", "Payload"] + (["Sent in"] if placed else []) + ["Response"]
     # Fixed percentages, so a long payload can't squeeze its own column when printed.
-    widths = (["18%", "16%", "36%", "13%", "17%"] if placed else ["18%", "18%", "45%", "19%"])
+    # Category is wide enough for a CVE ID (CVE-2026-109618) on one line.
+    widths = (["17%", "21%", "32%", "13%", "17%"] if placed else ["17%", "22%", "42%", "19%"])
     return html + ('<section><h2 style="margin-bottom:4px">Results</h2>'
                    '<p class="muted" style="margin:0 0 16px">Payloads that got through are listed first.</p>'
                    + _table(headers, rows, widths, fixed=True) + "</section>")

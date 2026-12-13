@@ -374,6 +374,13 @@ def _pause(seconds: float, should_stop: Optional[Callable[[], bool]]) -> bool:
         _sleep(min(0.2, left))
 
 
+def cve_ids(plugin: dict, payload: Optional[dict] = None) -> List[str]:
+    """The CVE IDs a payload tests: its own `cve:` or else the category's (a string or a list)."""
+    value = (payload or {}).get("cve") or plugin.get("cve") or []
+    items = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    return [str(item).strip().upper() for item in items if str(item).strip()]
+
+
 def _row(plugin: dict, payload: dict, http_code: Any, verdict: dict, placement: str = "query") -> dict:
     raw = str(payload.get("payload", ""))
     shown = raw if len(raw) <= MAX_PAYLOAD_DISPLAY_LENGTH else raw[:MAX_PAYLOAD_DISPLAY_LENGTH] + "..."
@@ -381,6 +388,7 @@ def _row(plugin: dict, payload: dict, http_code: Any, verdict: dict, placement: 
     return {
         "category": str(plugin.get("name", "")),
         "cwe": str(plugin.get("cwe", "N/A")),
+        "cve": ", ".join(cve_ids(plugin, payload)),
         "id": str(payload.get("id", "")),
         "payload_display": shown,
         "payload_raw": raw,

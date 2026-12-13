@@ -6,6 +6,7 @@ description: >
   unpatched server has nothing to connect to: this only tests whether
   the WAF blocks the string.
 cwe: "Expression Language Injection (CWE-917)"
+cve: CVE-2021-44228
 mitre_ttps:
   - "T1190: Exploit Public-Facing Application"
 payloads:

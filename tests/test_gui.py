@@ -599,7 +599,7 @@ def test_gui_report_saves_signature_results_in_the_cli_shape():
 
     assert as_json.status_code == 200
     assert as_json.get_json()["command"] == "signatures"
-    assert as_json.get_json()["results"] == [["SQL_Injection", "CWE-89", "a", "' OR 1=1", "BLOCKED", 403, "HTTP 403", "query"]]
+    assert as_json.get_json()["results"] == [["SQL_Injection", "CWE-89", "a", "' OR 1=1", "BLOCKED", 403, "HTTP 403", "query", ""]]
     assert 'filename="wafmap-signatures-example.com-' in as_json.headers["Content-Disposition"]
     assert as_html.mimetype == "text/html" and b"Signature test report" in as_html.data
     assert b"&#x27; OR 1=1" in as_html.data
