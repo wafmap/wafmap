@@ -66,6 +66,7 @@ th, td { padding: 12px 16px; text-align: left; vertical-align: top; }
 thead th { background: #F5F7FA; color: #4A5470; font-weight: 600; white-space: nowrap; }
 tbody tr { border-top: 1px solid #E4E8EF; }
 td code { font-size: 13px; overflow-wrap: anywhere; }
+table.fixed { table-layout: fixed; }
 .small { color: #5B6580; font-size: 13px; }
 .pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-weight: 600; white-space: nowrap; }
 .pill.blocked { background: #E7EDFC; color: #2446AD; }
@@ -105,6 +106,7 @@ footer { display: flex; flex-wrap: wrap; gap: 8px 24px; justify-content: space-b
 @media print {
   body, .page { background: #fff; padding: 0; } main { border: 0; max-width: none; }
   tr, .stat, .note, .estimate { break-inside: avoid; }
+  h2, h2 + p { break-after: avoid; }
 }
 """
 
@@ -235,10 +237,11 @@ def _facts(pairs: Iterable[Tuple[str, str]]) -> str:
     return f'<dl class="facts">{items}</dl>'
 
 
-def _table(headers: List[str], rows: List[str], widths: List[str]) -> str:
+def _table(headers: List[str], rows: List[str], widths: List[str], fixed: bool = False) -> str:
     head = "".join(f'<th style="width:{w}">{_e(h)}</th>' if w else f"<th>{_e(h)}</th>"
                    for h, w in zip(headers, widths))
-    return f'<div class="table-wrap"><table><thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
+    table = '<table class="fixed">' if fixed else "<table>"
+    return f'<div class="table-wrap">{table}<thead><tr>{head}</tr></thead><tbody>{"".join(rows)}</tbody></table></div>'
 
 
 def _and(items: List[str]) -> str:
@@ -409,6 +412,20 @@ def _category_name(raw: Any) -> str:
     return re.sub(r"\b([Nn])on browser", r"\1on-browser", re.sub(r"\b([Ss])erver side", r"\1erver-side", text))
 
 
+# Longer payloads are shown shortened in the HTML report; the JSON export keeps them whole.
+MAX_SHOWN_PAYLOAD = 120
+
+
+def _shown_payload(payload: Any) -> str:
+    """The payload as the report shows it: visible line breaks, long ones cut in the middle."""
+    text = _visible(payload)
+    if len(text) <= MAX_SHOWN_PAYLOAD:
+        return f"<code>{_e(text)}</code>"
+    head, tail = text[:80], text[-30:]
+    return (f'<code title="{_e(text)}">{_e(head)}…{_e(tail)}</code>'
+            f'<div class="small">{len(text)} characters; the JSON export has the whole string</div>')
+
+
 def _visible(payload: Any) -> str:
     """Line breaks and tabs in a payload shown as \\r \\n \\t, so they aren't lost as blank space."""
     return str(payload).replace("\r", "\\r").replace("\n", "\\n").replace("\t", "\\t")
@@ -546,17 +563,18 @@ def _generate_test_html(data: Dict[str, Any]) -> str:
             results, key=lambda r: _RESULT_ORDER.get(str(r[3]), 9)):
         word, css = _RESULT_WORDS.get(str(status), (str(status), ""))
         code = f"HTTP {http_code}" if str(http_code).isdigit() else str(http_code)
-        shown = f"<code>{_e(_visible(payload))}</code>" if payload != "" else '<span class="muted">(empty)</span>'
+        shown = _shown_payload(payload) if payload != "" else '<span class="muted">(empty)</span>'
         why = f'<div class="small">{_e(reason)}</div>' if reason and str(reason) != code else ""
         where = f"<td>{_e(sigtest.placement_name(str(placement)))}</td>" if placed else ""
         rows.append(f'<tr><td><span class="pill {css}">{_e(word)}</span></td>'
                     f'<td>{_e(_category_name(category))}<div class="small">{_e(_cwe_id(cwe))}</div></td>'
                     f"<td>{shown}</td>{where}<td>{_e(code)}{why}</td></tr>")
     headers = ["Result", "Category", "Payload"] + (["Sent in"] if placed else []) + ["Response"]
-    widths = ["130px", "220px", ""] + (["140px"] if placed else []) + ["190px"]
+    # Fixed percentages, so a long payload can't squeeze its own column when printed.
+    widths = (["18%", "16%", "36%", "13%", "17%"] if placed else ["18%", "18%", "45%", "19%"])
     return html + ('<section><h2 style="margin-bottom:4px">Results</h2>'
                    '<p class="muted" style="margin:0 0 16px">Payloads that got through are listed first.</p>'
-                   + _table(headers, rows, widths) + "</section>")
+                   + _table(headers, rows, widths, fixed=True) + "</section>")
 
 
 # ---- rate limit -------------------------------------------------------------

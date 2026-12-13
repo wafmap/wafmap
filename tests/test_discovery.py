@@ -1381,3 +1381,18 @@ def test_signature_report_shows_placements():
            "summary": {k: v for k, v in data["summary"].items() if k != "by_placement"},
            "results": [r[:7] for r in data["results"]]}
     assert ">Sent in</th>" not in report.render_html_report(old)
+
+
+def test_signature_report_shortens_long_payloads_and_fixes_column_widths():
+    from wafmap import report
+
+    long_payload = "(X(a))/" + "b" * 300
+    data = {"command": "signatures", "target": "https://site.test", "timestamp": "2026-12-13T18:00:00+08:00",
+            "baseline": {"status_code": 200}, "summary": {"total": 1, "planned": 1, "blocked": 1, "passed": 0,
+                                                         "errors": 0, "rate_limited": 0, "usable": 1},
+            "results": [["X", "CWE-94", "a", long_payload, "BLOCKED", 403, "HTTP 403", "path"],
+                        ["Y", "CWE-79", "b", "<b>", "PASSED", 200, "HTTP 200", "query"]]}
+    html = report.render_html_report(data)
+    assert '<table class="fixed">' in html
+    assert "307 characters; the JSON export has the whole string" in html
+    assert "b" * 200 not in html.replace(f'title="{long_payload}"', "")  # shown shortened; whole only in the tooltip
