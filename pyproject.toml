@@ -10,7 +10,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = "FSL-1.1-ALv2"
 license-files = ["LICENSE"]
-authors = [{ name = "atenreiro" }]
+authors = [{ name = "waffles-hq" }]
 keywords = ["waf", "cdn", "bot-protection", "fingerprinting", "rate-limit", "security-testing"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
