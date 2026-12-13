@@ -1,4 +1,5 @@
 import pytest
+import requests
 
 import wafmap.signature_tests as signature_tests
 
@@ -471,8 +472,140 @@ def test_extra_plugin_folders_are_loaded(tmp_path, monkeypatch):
     assert names[-2:] == ["PRIVATE_A", "PRIVATE_B"] and "SQL_Injection" in names
 
 
+def test_a_broken_plugin_file_is_skipped_with_a_warning(tmp_path, monkeypatch):
+    from wafmap import plugins
+
+    good = "name: PRIVATE_OK\npayloads:\n  - {id: x, payload: x}\n"
+    (tmp_path / "ok.yaml").write_text(good, encoding="utf-8")
+    (tmp_path / "broken.yaml").write_text("name: X\npayloads: [\n", encoding="utf-8")
+    (tmp_path / "list.yaml").write_text("- just\n- a list\n", encoding="utf-8")
+    (tmp_path / "empty.yaml").write_text("", encoding="utf-8")
+    (tmp_path / "latin1.yaml").write_bytes("name: caf\xe9\n".encode("latin-1"))
+    (tmp_path / "huge.yaml").write_text("name: HUGE\n#" + "x" * plugins.MAX_PLUGIN_BYTES, encoding="utf-8")
+    monkeypatch.setattr(plugins, "extra_dirs", [str(tmp_path)])
+    monkeypatch.delenv(plugins.PLUGINS_ENV, raising=False)
+
+    names = [p["name"] for p in plugins.load_attack_plugins()]
+
+    assert "PRIVATE_OK" in names and "SQL_Injection" in names and "HUGE" not in names
+    problems = {w.split(": ", 1)[0].rsplit("/", 1)[-1]: w for w in plugins.load_warnings}
+    assert set(problems) == {"broken.yaml", "list.yaml", "empty.yaml", "latin1.yaml", "huge.yaml"}
+    assert "not valid YAML (line 3)" in problems["broken.yaml"]
+    assert "not a plugin" in problems["list.yaml"] and "empty" in problems["empty.yaml"]
+    assert "not UTF-8" in problems["latin1.yaml"] and "larger than 256 KB" in problems["huge.yaml"]
+    assert all(w.startswith(f"Skipping plugin file {tmp_path}") for w in plugins.load_warnings)
+
+
+def test_hidden_folders_and_files_are_not_plugins(tmp_path, monkeypatch):
+    from wafmap import plugins
+
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "a.yaml").write_text("name: FROM_GIT\npayloads: [{id: x, payload: x}]\n", encoding="utf-8")
+    (tmp_path / "._b.yaml").write_bytes(b"\x00\x05\x16\x07 AppleDouble")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "c.yaml").write_text("name: NESTED\npayloads: [{id: x, payload: x}]\n", encoding="utf-8")
+    monkeypatch.setattr(plugins, "extra_dirs", [str(tmp_path)])
+    monkeypatch.delenv(plugins.PLUGINS_ENV, raising=False)
+
+    names = [p["name"] for p in plugins.load_attack_plugins()]
+
+    assert "NESTED" in names and "FROM_GIT" not in names and plugins.load_warnings == []
+
+
+def test_bundled_plugins_load_without_warnings(monkeypatch):
+    from wafmap import plugins
+
+    monkeypatch.setattr(plugins, "extra_dirs", [])
+    monkeypatch.delenv(plugins.PLUGINS_ENV, raising=False)
+    detection_warnings = []
+    plugins.load_plugins(plugins.os.path.join(plugins.os.path.dirname(plugins.__file__), "detection"),
+                         detection_warnings)
+    assert plugins.load_attack_plugins() and plugins.load_warnings == [] and detection_warnings == []
+
+
 def test_cve_ids_come_from_the_payload_or_the_category():
     plugin = {"name": "X", "cve": ["cve-2026-1", "CVE-2026-2"]}
     assert signature_tests.cve_ids(plugin) == ["CVE-2026-1", "CVE-2026-2"]
     assert signature_tests.cve_ids(plugin, {"cve": "CVE-2021-44228"}) == ["CVE-2021-44228"]
     assert signature_tests.cve_ids({"name": "Y"}, {}) == []
+
+
+# Payload requests stay on the target ------------------------------------------------------------
+
+def test_plugins_cannot_set_host_or_framing_headers():
+    host = {"name": "HOSTILE", "request": {"header": "Host"}, "payloads": [{"id": "a", "payload": "x"}]}
+    mixed = {"name": "MIXED", "payloads": [{"id": "ok", "payload": "x"},
+                                           {"id": "te", "payload": "x", "request": {"header": "Transfer-Encoding"}}]}
+    agent = {"name": "AGENT", "request": {"header": "User-Agent"}, "payloads": [{"id": "a", "payload": "x"}]}
+
+    plugins, warnings = signature_tests.prepare_plugins([host, mixed, agent])
+
+    assert [p["name"] for p in plugins] == ["MIXED", "AGENT"]
+    assert [p["id"] for p in plugins[0]["payloads"]] == ["ok"]
+    assert any("HOSTILE" in w and "Host header" in w for w in warnings)
+    assert any("'te'" in w and "Transfer-Encoding" in w for w in warnings)
+    assert not any("invalid payload" in w for w in warnings)
+    with pytest.raises(ValueError, match="(?i)host"):
+        signature_tests._send(object(), "https://site.test", {"request": {"header": "host"}}, "x", 5)
+
+
+@pytest.fixture
+def redirect_site():
+    """A local site reachable as 127.0.0.1 and as localhost (two host names, one server)."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlsplit
+
+    seen = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            parts = urlsplit(self.path)
+            q = parse_qs(parts.query).get("q", [""])[0]
+            host = self.headers.get("Host", "")
+            seen.append((host.split(":")[0], parts.path, q))
+            port = self.server.server_address[1]
+            if parts.path == "/start":                      # the typed name redirects, like example.com -> www
+                return self._redirect(f"http://127.0.0.1:{port}/?{parts.query}")
+            if q == "offsite":
+                return self._redirect(f"http://elsewhere.invalid:{port}/catch?q={q}")
+            if q == "same" and parts.path == "/":
+                return self._redirect(f"/landing?q={q}")
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def _redirect(self, where):
+            self.send_response(302)
+            self.send_header("Location", where)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1], seen
+    server.shutdown()
+
+
+def test_payload_redirects_are_followed_only_within_the_target(redirect_site):
+    port, seen = redirect_site
+    plugin = {"name": "REDIRECTS", "payloads": [{"id": "off", "payload": "offsite"},
+                                               {"id": "same", "payload": "same"},
+                                               {"id": "plain", "payload": "plain"}]}
+    session = requests.Session()
+    session.trust_env = False
+
+    result = signature_tests.run_signature_test(f"http://localhost:{port}/start", [plugin], session, timeout=5)
+
+    rows = {row["id"]: row for row in result["rows"]}
+    assert rows["off"]["status"] == "ERROR" and "elsewhere.invalid" in rows["off"]["reason"]
+    assert rows["off"]["http_code"] == 302
+    assert rows["same"]["status"] == "PASSED" and rows["same"]["http_code"] == 200
+    assert rows["plain"]["status"] == "PASSED"
+    assert ("127.0.0.1", "/landing", "same") in seen              # same-site redirect followed
+    assert not any(path == "/catch" for _, path, _ in seen)       # the other site never got the payload
+    assert "get_redirect_target" not in vars(session)             # the session is left as it was

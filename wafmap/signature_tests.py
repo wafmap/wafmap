@@ -29,13 +29,20 @@ whose normal request is already refused is skipped, and the others are judged
 against their own normal request. Payloads whose plugin fixes where they go
 (a header such as User-Agent, the path, a POST body) are sent once, as defined.
 
+Scope: a payload is never sent to another site. Redirects are followed only to
+the hosts the normal request reached (the target and its own redirects, such as
+example.com to www.example.com); any other redirect ends there and the payload
+counts as ERROR. Plugins can't set Host or the headers that frame a request.
+
 This module prints nothing.
 """
 
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -114,6 +121,21 @@ def placements_for(plugin: dict, placements: List[str]) -> List[str]:
     return list(placements) if movable(plugin) else [own_placement(plugin)]
 
 
+# Headers a plugin may not set: the HTTP client sets them from the request itself, and
+# overriding them breaks or smuggles requests (Host would send the payload to another
+# site behind the same server or CDN).
+REFUSED_PLUGIN_HEADERS = {"host", "connection", "content-length", "keep-alive", "proxy-authorization",
+                          "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"}
+
+
+def refused_header(request: Any) -> Optional[str]:
+    """The header a plugin's `request` settings may not send, if they name one."""
+    name = request.get("header") if isinstance(request, dict) else None
+    if name and str(name).strip().lower() in REFUSED_PLUGIN_HEADERS:
+        return str(name).strip()
+    return None
+
+
 def _header_safe(value: str, also: str = "") -> str:
     """Percent-encode what can't travel in a header (control characters, non-Latin-1, and `also`)."""
     return "".join(f"%{ord(ch):02X}" if ord(ch) < 32 or ord(ch) == 127 or ch in also
@@ -161,12 +183,23 @@ def prepare_plugins(raw_plugins: List[Any]) -> Tuple[List[dict], List[str]]:
         if not isinstance(payloads, list) or not payloads:
             warnings.append(f"Skipping plugin '{name}': missing payloads list.")
             continue
+        refused = refused_header(plugin.get("request"))
+        if refused:
+            warnings.append(f"Skipping plugin '{name}': it sets the {refused} header, which wafmap "
+                            "sets itself from the target.")
+            continue
         valid = [p for p in payloads if isinstance(p, dict) and p.get("id")]
+        unsafe = [p for p in valid if refused_header(p.get("request"))]
+        for p in unsafe:
+            warnings.append(f"Plugin '{name}': skipping payload '{p['id']}': it sets the "
+                            f"{refused_header(p.get('request'))} header, which wafmap sets itself from the target.")
+        valid = [p for p in valid if p not in unsafe]
         if not valid:
             warnings.append(f"Skipping plugin '{name}': no valid payload IDs.")
             continue
-        if len(valid) < len(payloads):
-            warnings.append(f"Plugin '{name}': ignored {len(payloads) - len(valid)} invalid payload(s).")
+        invalid = len(payloads) - len(valid) - len(unsafe)
+        if invalid:
+            warnings.append(f"Plugin '{name}': ignored {invalid} invalid payload(s).")
         prepared.append({**plugin, "payloads": valid})
     return prepared, warnings
 
@@ -225,6 +258,8 @@ def _send(session, url: str, plugin: dict, value: str, timeout: int):
     if cookies:
         raise ValueError("request cookies are only supported with multipart")
     if request.get("header"):
+        if refused_header(request):
+            raise ValueError(f"plugins can't set the {refused_header(request)} header")
         return session.get(url, headers={str(request["header"]): value}, timeout=timeout)
     if method == "POST":
         if param:
@@ -301,13 +336,16 @@ def classify_no_response(exc: Exception, timeout: int) -> dict:
     return {"status": ERROR, "reason": _no_response_reason(exc, timeout), "vendor": None, "reached_app": False}
 
 
-def baseline_request(session, url: str, timeout: int) -> dict:
-    """One normal request, so payload results can be compared with it."""
+def baseline_request(session, url: str, timeout: int, hosts: Optional[Set[str]] = None) -> dict:
+    """One normal request, so payload results can be compared with it. `hosts` gets every host it reached."""
     try:
         resp = session.get(url, params={DEFAULT_PARAM: BASELINE_VALUE}, timeout=timeout)
     except requests.RequestException as exc:
         return {"status_code": None, "blocked": False,
                 "error": f"The normal request to {url} failed: {_no_response_reason(exc, timeout)}."}
+    if hosts is not None:
+        hosts.update(_hosts([url] + [getattr(r, "url", "") for r in getattr(resp, "history", None) or []]
+                            + [getattr(resp, "url", "")]))
     block = match_block_page(_as_fetch_result(resp))
     code = resp.status_code
     blocked = bool(block) or code in BLOCK_STATUSES or code == 429
@@ -323,6 +361,46 @@ def baseline_request(session, url: str, timeout: int) -> dict:
     return {"status_code": code, "blocked": blocked, "vendor": block[0] if block else None, "error": error}
 
 
+def _host(url: str) -> str:
+    try:
+        return (urlsplit(url or "").hostname or "").lower()
+    except ValueError:
+        return ""
+
+
+def _hosts(urls: Iterable[str]) -> Set[str]:
+    return {h for h in (_host(u) for u in urls) if h}
+
+
+@contextmanager
+def redirects_within(session, hosts: Set[str]):
+    """
+    While active, the session follows a redirect only to a host in `hosts`: the
+    target and the hosts its own normal request was redirected to. A payload is
+    never sent on to another site. A redirect elsewhere ends the chain there, and
+    the 3xx response carries `wafmap_offsite` (the URL it pointed to).
+    """
+    original = getattr(session, "get_redirect_target", None)
+    if original is None or not hosts:  # a test double, or nothing to compare with
+        yield
+        return
+
+    def get_redirect_target(resp):
+        location = original(resp)
+        if location:
+            where = urljoin(resp.url, location)
+            if _host(where) not in hosts:
+                resp.wafmap_offsite = where
+                return None
+        return location
+
+    session.get_redirect_target = get_redirect_target
+    try:
+        yield
+    finally:
+        del session.get_redirect_target
+
+
 def classify(resp, plugin: dict, baseline_status: Optional[int], match_block=None) -> dict:
     """Turn one response into status, reason, vendor and reached_app."""
     match_block = match_block or match_block_page
@@ -333,6 +411,10 @@ def classify(resp, plugin: dict, baseline_status: Optional[int], match_block=Non
         return {"status": BLOCKED, "reason": f"{block[0]} block page", "vendor": block[0], "reached_app": False}
     if code == 429:
         return {"status": RATE_LIMITED, "reason": "HTTP 429", "vendor": None, "reached_app": False}
+    offsite = getattr(resp, "wafmap_offsite", None)
+    if offsite:
+        return {"status": ERROR, "reason": f"HTTP {code}: redirected to {_host(offsite) or offsite}, another site; "
+                "not followed", "vendor": None, "reached_app": False}
     match = plugin.get("match_criteria") or {}
     statuses = (BLOCK_STATUSES | _normalize_statuses(match.get("blocked_statuses"))) - {baseline_status}
     if code in statuses:
@@ -434,7 +516,8 @@ def run_signature_test(
     """
     placements = list(placements or ["query"])
     delay = max(0.0, min(float(delay or 0), MAX_DELAY))
-    baseline = baseline_request(session, url, timeout)
+    hosts: Set[str] = set()
+    baseline = baseline_request(session, url, timeout, hosts)
     planned = count_requests(plugins, placements)
     result = {"baseline": baseline, "rows": [], "stopped": None, "planned": planned,
               "delay": delay, "waits": 0, "waited_seconds": 0.0, "placements": placements,
@@ -443,6 +526,14 @@ def run_signature_test(
         on_planned(planned)
     if baseline["error"]:
         return result
+    with redirects_within(session, hosts):
+        return _send_payloads(session, url, plugins, timeout, placements, baseline, result, planned,
+                              on_progress, should_stop, delay, on_wait, on_planned)
+
+
+def _send_payloads(session, url, plugins, timeout, placements, baseline, result, planned,
+                   on_progress, should_stop, delay, on_wait, on_planned) -> dict:
+    """run_signature_test() after a usable normal request: extra placements' checks, then every payload."""
     normal_status = {"query": baseline["status_code"]}
     if any(movable(p) for p in plugins):
         for placement in placements:

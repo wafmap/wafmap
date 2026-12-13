@@ -1,7 +1,7 @@
 <h1>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/dark/wafmap-logo.svg">
-    <img src="assets/light/wafmap-logo.svg" alt="wafmap" width="480">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/wafmap/wafmap/main/assets/dark/wafmap-logo.svg">
+    <img src="https://raw.githubusercontent.com/wafmap/wafmap/main/assets/light/wafmap-logo.svg" alt="wafmap" width="480">
   </picture>
 </h1>
 
@@ -27,8 +27,8 @@ wafmap tells you which vendors protect a website, which attack payloads get past
 ## How it works
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/dark/how-it-works.svg">
-  <img src="assets/light/how-it-works.svg" alt="How wafmap works: discover names the vendors, signatures shows which attack payloads get past the WAF, rate-limit shows when the site starts limiting" width="880">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/wafmap/wafmap/main/assets/dark/how-it-works.svg">
+  <img src="https://raw.githubusercontent.com/wafmap/wafmap/main/assets/light/how-it-works.svg" alt="How wafmap works: discover names the vendors, signatures shows which attack payloads get past the WAF, rate-limit shows when the site starts limiting" width="880">
 </picture>
 
 ## Install
@@ -90,7 +90,7 @@ Every command has a short alias: `d`, `sig` and `rl`.
 | Command | What it does | Requests sent |
 |---|---|---|
 | `discover` | Identifies vendors from response headers, cookies, DNS and IP ranges. Each vendor is graded *confirmed* or *possible*. | 1 (2 with `--probe`) |
-| `signatures` | Sends each attack payload and reports **blocked**, **got through** or **reached app** (the app returned an error, so it may be vulnerable). A connection the site closes without answering counts as blocked, since some WAFs block by dropping. If the site rate-limits and says how long to wait, wafmap waits and sends the payload again. | One per payload |
+| `signatures` | Sends each attack payload and reports **blocked**, **got through** or **reached app** (the app returned an error, so it may be vulnerable). A connection the site closes without answering counts as blocked, since some WAFs block by dropping. If the site rate-limits and says how long to wait, wafmap waits and sends the payload again. A payload is never sent on to another site: wafmap follows a redirect only to the hosts the site's normal request was redirected to, and reports any other redirect as an error. | One per payload |
 | `rate-limit` | Sends requests at a fixed rate and reports when, if ever, the site starts limiting them, with an estimated limit such as "about 5 requests per 10 s". A run at `--rps 1` shows whether the site counts over a longer period. Capped at 50 per second and 60 seconds. | rps × window |
 
 <!-- vendors:start (generated from wafmap/plugins/detection; tests/test_discovery.py checks it) -->
@@ -222,7 +222,9 @@ Only add strings a WAF signature should block, not ordinary paths or requests.
 
 A payload can carry its own `request:` settings, which override the category's for that payload. For a multipart upload, `multipart:` takes `fields:` (name: value) and an optional `file:` (`field`, `filename`, `content`, `type`), with `{payload}` marking where the payload goes, plus `cookies:` (name: value) if needed.
 
-Plugins you don't want to share can stay in a folder of your own: load it with `--plugins DIR`.
+A plugin can't set `Host`, `Content-Length`, `Transfer-Encoding` or other headers the HTTP client sets from the request itself: wafmap skips such a plugin or payload with a warning.
+
+Plugins you don't want to share can stay in a folder of your own: load it with `--plugins DIR`. wafmap loads every `.yaml` file in it and its subfolders (not hidden ones). A file that isn't valid YAML, isn't a plugin or is larger than 256 KB is skipped with a warning, and the rest still load.
 
 wafmap leaves out test strings for recently disclosed CVEs that are still being exploited: a string a WAF would block for them is close to a working exploit. Such a CVE is added once its vendor publishes a test request that triggers the rule without exploiting anything, or once it is old, patched and its test strings are widely published, as with Log4Shell. Until then, [check your WAF's own rules](#checking-coverage-for-recent-cves).
 

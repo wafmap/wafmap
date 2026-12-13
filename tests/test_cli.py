@@ -309,6 +309,26 @@ def test_signatures_placement_option(monkeypatch):
     assert bad.exit_code == 2 and "Unknown placement: body" in bad.output
 
 
+def test_signatures_warns_about_a_broken_plugin_file_and_runs_the_rest(monkeypatch, tmp_path):
+    cli_module = _import_cli_module(monkeypatch)
+    from wafmap import plugins, signature_tests
+
+    (tmp_path / "broken.yaml").write_text("name: X\npayloads: [\n", encoding="utf-8")
+    monkeypatch.setattr(plugins, "extra_dirs", [])
+    monkeypatch.delenv(plugins.PLUGINS_ENV, raising=False)
+    ran = {}
+
+    def fake_run(url, plugins, session, timeout, **kwargs):
+        ran["names"] = [p["name"] for p in plugins]
+        return {"baseline": {"status_code": 200, "blocked": False, "error": "stop here"}, "rows": []}
+
+    monkeypatch.setattr(signature_tests, "run_signature_test", fake_run)
+    result = CliRunner().invoke(cli_module.cli, ["signatures", "site.test", "--plugins", str(tmp_path),
+                                                 "--only", "SQL_Injection", "-y"])
+    assert "broken.yaml: not valid YAML (line 3)" in " ".join(result.output.split())
+    assert ran["names"] == ["SQL_Injection"]
+
+
 def test_signatures_plugins_option_needs_an_existing_folder(monkeypatch, tmp_path):
     cli_module = _import_cli_module(monkeypatch)
     from wafmap import plugins

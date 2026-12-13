@@ -1098,10 +1098,12 @@ def log_problem(level: str, message: str, once: bool = False) -> None:
 
 
 def _select_plugins(payload: Dict[str, Any]) -> Tuple[List[dict], int]:
+    from . import plugins as plugin_loader
     from .plugins import load_attack_plugins
 
+    plugin_loader.load_warnings.clear()
     plugins, warnings = sigtest.prepare_plugins(load_attack_plugins() or [])
-    for warning in warnings:  # A broken plugin file: say so once, not on every run.
+    for warning in plugin_loader.load_warnings + warnings:  # A broken plugin file: say so once, not on every run.
         log_problem("warning", warning, once=True)
     selected, unknown = sigtest.select_plugins(plugins, str(payload.get("only", "")))
     if unknown:

@@ -896,8 +896,9 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
     if missing:
         raise click.UsageError(f"Plugin folder not found: {', '.join(missing)} "
                                f"(from --plugins or {plugin_loader.PLUGINS_ENV}).")
+    plugin_loader.load_warnings.clear()
     plugins, plugin_warnings = sigtest.prepare_plugins(load_attack_plugins() or [])
-    for warning in plugin_warnings:
+    for warning in plugin_loader.load_warnings + plugin_warnings:
         ui.warning(warning)
     plugins, unknown = sigtest.select_plugins(plugins, only_plugins)
     if unknown:

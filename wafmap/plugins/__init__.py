@@ -1,4 +1,6 @@
 import os
+from typing import List, Optional
+
 import yaml
 
 # Extra attack-plugin folders, outside the package: --plugins DIR and the
@@ -6,6 +8,14 @@ import yaml
 # Plugins there are loaded after the bundled ones and never shipped with wafmap.
 PLUGINS_ENV = "WAFMAP_PLUGINS"
 extra_dirs = []
+
+# A plugin file larger than this is skipped unread: real plugins are a few KB.
+MAX_PLUGIN_BYTES = 256 * 1024
+
+# Files the last load_attack_plugins() call skipped, one sentence each. A file that
+# can't be read, isn't valid YAML or isn't a plugin is skipped with a warning here,
+# so one broken file doesn't stop the others from loading.
+load_warnings: List[str] = []
 
 
 def extra_plugin_dirs():
@@ -19,26 +29,57 @@ def extra_plugin_dirs():
             out.append(key)
     return out
 
-def load_plugins(plugin_dir):
+
+def _read_plugin(path: str):
+    """(plugin, None) for a usable plugin file, else (None, why it was skipped)."""
+    try:
+        if os.path.getsize(path) > MAX_PLUGIN_BYTES:
+            return None, f"larger than {MAX_PLUGIN_BYTES // 1024} KB"
+        with open(path, "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        return None, "not valid YAML" + (f" (line {mark.line + 1})" if mark else "")
+    except UnicodeDecodeError:
+        return None, "not UTF-8 text"
+    except OSError as exc:
+        return None, f"can't be read ({exc.strerror or type(exc).__name__})"
+    if data is None:
+        return None, "empty"
+    if not isinstance(data, dict):
+        return None, "not a plugin (the file must be a YAML mapping of fields)"
+    return data, None
+
+
+def load_plugins(plugin_dir, warnings: Optional[List[str]] = None):
+    """Every plugin under plugin_dir, in a fixed order. Skipped files are described in `warnings`."""
     plugins = []
     # Sorted so results (e.g. which block page matches first) are deterministic.
     for root, dirs, files in os.walk(plugin_dir):
-        dirs.sort()
+        # Hidden folders and files (.git, macOS "._" copies) are never plugins.
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         for file in sorted(files):
-            if file.endswith(".yaml"):
+            if file.endswith(".yaml") and not file.startswith("."):
                 plugin_path = os.path.join(root, file)
-                with open(plugin_path, 'r', encoding='utf-8') as f:
-                    plugin_data = yaml.safe_load(f)
-                    plugins.append(plugin_data)
+                plugin_data, problem = _read_plugin(plugin_path)
+                if problem:
+                    if warnings is not None:
+                        warnings.append(f"Skipping plugin file {plugin_path}: {problem}.")
+                    continue
+                plugins.append(plugin_data)
     return plugins
+
 
 def load_detection_plugins():
     detection_dir = os.path.join(os.path.dirname(__file__), 'detection')
     return load_plugins(detection_dir)
 
+
 def load_attack_plugins():
     attacks_dir = os.path.join(os.path.dirname(__file__), 'attacks')
-    plugins = load_plugins(attacks_dir)
+    warnings: List[str] = []
+    plugins = load_plugins(attacks_dir, warnings)
     for folder in extra_plugin_dirs():
-        plugins += load_plugins(folder)
+        plugins += load_plugins(folder, warnings)
+    load_warnings[:] = warnings
     return plugins
