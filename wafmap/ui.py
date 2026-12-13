@@ -4,7 +4,7 @@ Terminal output shared by every command, in the same style as `wafmap --help`:
 bold sentence-case headings, aligned label/value rows with dim labels, and
 result words that carry their own colour.
 
-Colours follow BRAND-KIT.md: brand teal is only for the "map" in the banner.
+Colours follow the brand: brand teal is only for the "map" in the banner.
 Results use separate colours and always a word, never colour alone:
 blue = blocked or limited (a defence acted), red = got through, yellow =
 warning or inconclusive. click.echo drops the colours when output is not a

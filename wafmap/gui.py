@@ -54,7 +54,7 @@ HTML_PAGE = r"""<!doctype html>
   <link rel="manifest" href="/static/brand/site.webmanifest">
   <style>
     :root {
-      /* Brand: navy base, white text, mint accent for interactive elements (BRAND-KIT.md). */
+      /* Brand: navy base, white text, mint accent for interactive elements. */
       --ink: #080F26;
       --plate: #0f1937;
       --plate-2: #142143;

@@ -48,7 +48,7 @@ DEFAULT_TIMEOUT = 5
 TAGLINE = "Map the CDN, WAF and bot protection in front of a site."
 # Plain text of the banner; _banner() adds the colours.
 WAFMAP_BANNER = f"wafmap {__version__}\n{TAGLINE}"
-BRAND_TEAL = (0, 191, 166)  # #00BFA6, see BRAND-KIT.md
+BRAND_TEAL = (0, 191, 166)  # #00BFA6, the brand teal
 BRAND_TEAL_256 = 37  # Nearest xterm-256 colour, for terminals without 24-bit colour.
 AUTHORISATION_NOTE = ("signatures, rate-limit and discover --probe send attack or load traffic. "
                       "Only run them against sites you are authorised to test.")
