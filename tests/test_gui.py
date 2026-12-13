@@ -486,7 +486,7 @@ def test_gui_job_runs_in_background_reports_progress_and_result(monkeypatch):
 
 
 def test_gui_job_can_be_stopped(monkeypatch):
-    def fake(payload, on_progress=None, should_stop=None, on_wait=None):
+    def fake(payload, on_progress=None, should_stop=None, on_wait=None, on_planned=None):
         while not should_stop():
             time.sleep(0.01)
         return {"command": "test", "error": None, "stopped": "Stopped by you: sent 2 of 19 payloads.", "results": []}
@@ -639,7 +639,7 @@ def test_gui_rejects_a_bad_delay(delay):
 def test_gui_job_shows_a_rate_limit_wait(monkeypatch):
     seen = []
 
-    def fake(payload, on_progress=None, should_stop=None, on_wait=None):
+    def fake(payload, on_progress=None, should_stop=None, on_wait=None, on_planned=None):
         on_wait(10)
         while not should_stop() and not seen:
             time.sleep(0.01)
@@ -789,3 +789,12 @@ def test_gui_checks_placements_and_marks_movable_categories():
         assert response.status_code == 400 and message in response.get_json()["error"]
     cats = {c["name"]: c for c in client.get("/api/categories", headers={"Host": "127.0.0.1:8000"}).get_json()["categories"]}
     assert cats["SQL_Injection"]["movable"] is True and cats["NON_BROWSER_CLIENT"]["movable"] is False
+
+
+def test_gui_job_total_counts_every_placement(monkeypatch):
+    monkeypatch.setattr("wafmap.plugins.load_attack_plugins", lambda: [
+        {"name": "SQL_Injection", "payloads": [{"id": "a", "payload": "'"}, {"id": "b", "payload": "<b>"}]},
+        {"name": "NON_BROWSER_CLIENT", "request": {"header": "User-Agent"}, "payloads": [{"id": "c", "payload": "curl/8"}]}])
+    base = {"url": "https://example.com", "confirmed": True}
+    assert gui.check_request("test", base) == 3
+    assert gui.check_request("test", {**base, "placements": ["query", "json", "cookie"]}) == 7

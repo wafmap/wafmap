@@ -372,11 +372,14 @@ def run_signature_test(
     delay: float = 0.0,
     on_wait: Optional[Callable[[float], None]] = None,
     placements: Optional[List[str]] = None,
+    on_planned: Optional[Callable[[int], None]] = None,
 ) -> dict:
     """
     Send the baseline, then every payload, `delay` seconds apart. With
     placements beyond "query", each movable payload is sent once per placement
-    (see the module docstring); "skipped_placements" says which were skipped. should_stop is
+    (see the module docstring); "skipped_placements" says which were skipped.
+    on_planned(n) gets the number of payload requests planned, again if a
+    skipped placement lowers it. should_stop is
     checked before each payload and during waits; once it returns True nothing
     more is sent. A 429 that says how long to wait (Retry-After, up to
     MAX_RETRY_WAIT s) is waited out and the payload sent again; on_wait(seconds)
@@ -393,6 +396,8 @@ def run_signature_test(
     result = {"baseline": baseline, "rows": [], "stopped": None, "planned": planned,
               "delay": delay, "waits": 0, "waited_seconds": 0.0, "placements": placements,
               "skipped_placements": {}}
+    if on_planned:
+        on_planned(planned)
     if baseline["error"]:
         return result
     normal_status = {"query": baseline["status_code"]}
@@ -409,6 +414,8 @@ def run_signature_test(
         placements = [pl for pl in placements if pl not in skipped]
         result["planned"] = planned = sum(
             len(p.get("payloads") or []) * len(placements_for(p, placements)) for p in plugins)
+        if on_planned:
+            on_planned(planned)
         if not placements:
             return result
 

@@ -135,10 +135,10 @@ def bar(fraction: float, length: int, colour: Optional[str]) -> str:
 @contextmanager
 def progress(total: int, label: str):
     """
-    A progress bar on stderr that disappears when done; yields update(done, detail="").
+    A progress bar on stderr that disappears when done; yields update(done, detail="", total=None).
     Shown only on a terminal, so piped output and reports stay clean.
     """
-    def nothing(done: int, detail: str = "") -> None:
+    def nothing(done: int, detail: str = "", total: Optional[int] = None) -> None:
         return None
 
     try:
@@ -156,7 +156,8 @@ def progress(total: int, label: str):
                MofNCompleteColumn(), TextColumn("{task.fields[detail]}", style="dim"))
     with Progress(*columns, console=console, transient=True) as bar_:
         task = bar_.add_task(label, total=total, detail="")
-        yield lambda done, detail="": bar_.update(task, completed=done, detail=detail)
+        yield lambda done, detail="", total=None: bar_.update(
+            task, completed=done, detail=detail, **({"total": total} if total is not None else {}))
 
 
 def error(message: str) -> None:

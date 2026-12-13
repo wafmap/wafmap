@@ -912,7 +912,8 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
             update(sent[0], f"rate limited: waiting {seconds:.0f} s, as the site asked" if seconds else "")
 
         run = sigtest.run_signature_test(url, plugins, session, timeout, on_progress=progress,
-                                         delay=delay, on_wait=waiting, placements=placements)
+                                         delay=delay, on_wait=waiting, placements=placements,
+                                         on_planned=lambda n: update(sent[0], "", total=n))
     baseline, rows = run["baseline"], run["rows"]
     summary = sigtest.summarize(rows, run["planned"])
 

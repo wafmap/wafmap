@@ -415,3 +415,10 @@ def test_a_placement_whose_normal_request_gets_a_server_error_is_skipped():
                                              placements=["query", "form"])
     assert [r["placement"] for r in run["rows"]] == ["query"]
     assert "server error (HTTP 501)" in run["skipped_placements"]["form"]
+
+
+def test_on_planned_reports_requests_and_lowers_after_a_skip():
+    planned = []
+    signature_tests.run_signature_test("https://site.test/", [_SQLI, _UA], _PlacedSession(post_status=403),
+                                       placements=list(signature_tests.PLACEMENTS), on_planned=planned.append)
+    assert planned == [6, 4]  # 5 placements + 1 User-Agent, then form and JSON skipped

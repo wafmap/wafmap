@@ -289,7 +289,8 @@ def test_signatures_placement_option(monkeypatch):
         {"name": "SQL_Injection", "payloads": [{"id": "a", "payload": "' OR 1=1"}]}])
     seen = {}
 
-    def fake_run(url, plugins, session, timeout, on_progress=None, delay=0, on_wait=None, placements=None):
+    def fake_run(url, plugins, session, timeout, on_progress=None, delay=0, on_wait=None, placements=None,
+                 on_planned=None):
         seen["placements"] = placements
         rows = [{"category": "SQL_Injection", "cwe": "N/A", "id": "a", "payload_display": "' OR 1=1",
                  "payload_raw": "' OR 1=1", "status": s, "http_code": c, "reason": f"HTTP {c}", "vendor": None,

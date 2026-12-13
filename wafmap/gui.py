@@ -817,8 +817,8 @@ HTML_PAGE = r"""<!doctype html>
         ...reqOpts("test"), confirmed: true,
       };
     }, renderTest, { command: "test", progress: (run) => run.waiting
-      ? "Rate limited: waiting " + Math.round(run.waiting) + " s, as the site asked. Sent " + run.done + " of " + plural(run.total, "payload") + " so far."
-      : "Sent " + run.done + " of " + plural(run.total, "payload") + "…" });
+      ? "Rate limited: waiting " + Math.round(run.waiting) + " s, as the site asked. Sent " + run.done + " of " + plural(run.total, "attack request") + " so far."
+      : "Sent " + run.done + " of " + plural(run.total, "attack request") + "…" });
 
     // ---- Rate limits ----
     function updateRateTotal() {
@@ -1131,7 +1131,9 @@ def check_request(command: str, payload: Dict[str, Any]) -> int:
             sigtest.parse_placements(places or ["query"])
         except ValueError as exc:
             raise BadInput(str(exc)) from None
-        return _select_plugins(payload)[1]
+        selected = _select_plugins(payload)[0]
+        placements = sigtest.parse_placements(places or ["query"])
+        return sum(len(p.get("payloads") or []) * len(sigtest.placements_for(p, placements)) for p in selected)
     if command == "rate-limit":
         window = _int_field(payload, "window", 5, 1, MAX_RUNTIME_SECONDS,
                             f"The time window must be between 1 and {MAX_RUNTIME_SECONDS} seconds.")
@@ -1141,7 +1143,8 @@ def check_request(command: str, payload: Dict[str, Any]) -> int:
     return 1
 
 
-def run_signature_test(payload: Dict[str, Any], on_progress=None, should_stop=None, on_wait=None) -> Dict[str, Any]:
+def run_signature_test(payload: Dict[str, Any], on_progress=None, should_stop=None, on_wait=None,
+                       on_planned=None) -> Dict[str, Any]:
     url = normalize_url(str(payload.get("url", "")).strip())
     timeout = int(payload.get("timeout") or DEFAULT_TIMEOUT)
     user_agent = resolve_user_agent(payload.get("user_agent"))
@@ -1156,7 +1159,7 @@ def run_signature_test(payload: Dict[str, Any], on_progress=None, should_stop=No
     options.apply(session, url)
     run = sigtest.run_signature_test(url, selected, session, timeout, on_progress=on_progress,
                                      should_stop=should_stop, delay=float(payload.get("delay") or 0),
-                                     on_wait=on_wait,
+                                     on_wait=on_wait, on_planned=on_planned,
                                      placements=sigtest.parse_placements(payload.get("placements") or ["query"]))
     baseline = run["baseline"]
     return {
@@ -1294,6 +1297,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
             if command == "test":
                 if job is not None:
                     kwargs["on_wait"] = lambda seconds: setattr(job, "waiting", seconds)
+                    kwargs["on_planned"] = lambda planned: setattr(job, "total", planned)
                 result = run_signature_test(payload, **kwargs)
                 error = result.get("error")
             else:
