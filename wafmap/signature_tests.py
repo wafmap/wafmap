@@ -45,6 +45,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urljoin, urlsplit
 
 import requests
+from urllib3.util import parse_url
 
 from .discovery import FetchResult, block_page_matcher, match_block_page
 
@@ -368,6 +369,23 @@ def _host(url: str) -> str:
         return ""
 
 
+def _client_url(url: str) -> Optional[str]:
+    """The URL as the HTTP client (urllib3) will send it, or None if it can't parse it."""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        return None
+    try:
+        return parse_url(url).url
+    except ValueError:  # urllib3's LocationParseError is a ValueError
+        return None
+
+
+def _client_host(url: str) -> str:
+    try:
+        return (parse_url(url).host or "").lower().strip("[]")
+    except ValueError:
+        return ""
+
+
 def _hosts(urls: Iterable[str]) -> Set[str]:
     return {h for h in (_host(u) for u in urls) if h}
 
@@ -387,12 +405,17 @@ def redirects_within(session, hosts: Set[str]):
 
     def get_redirect_target(resp):
         location = original(resp)
-        if location:
-            where = urljoin(resp.url, location)
-            if _host(where) not in hosts:
-                resp.wafmap_offsite = where
-                return None
-        return location
+        if not location:
+            return location
+        where = urljoin(resp.url, location)
+        checked = _client_url(where)
+        # The host is read the way the HTTP client reads it (urllib3), and must agree with
+        # urllib.parse: a Location such as "http://other\\@target/" reads differently in the
+        # two, so it is treated as another site. The client gets back the URL checked here.
+        if checked is None or _client_host(checked) not in hosts or _host(checked) != _client_host(checked):
+            resp.wafmap_offsite = where
+            return None
+        return checked
 
     session.get_redirect_target = get_redirect_target
     try:

@@ -569,6 +569,8 @@ def redirect_site():
                 return self._redirect(f"http://127.0.0.1:{port}/?{parts.query}")
             if q == "offsite":
                 return self._redirect(f"http://elsewhere.invalid:{port}/catch?q={q}")
+            if q == "tricky":  # urllib.parse reads host 127.0.0.1 here, the HTTP client elsewhere.invalid
+                return self._redirect(f"http://elsewhere.invalid:{port}\\@127.0.0.1:{port}/catch?q={q}")
             if q == "same" and parts.path == "/":
                 return self._redirect(f"/landing?q={q}")
             self.send_response(200)
@@ -594,6 +596,7 @@ def redirect_site():
 def test_payload_redirects_are_followed_only_within_the_target(redirect_site):
     port, seen = redirect_site
     plugin = {"name": "REDIRECTS", "payloads": [{"id": "off", "payload": "offsite"},
+                                               {"id": "tricky", "payload": "tricky"},
                                                {"id": "same", "payload": "same"},
                                                {"id": "plain", "payload": "plain"}]}
     session = requests.Session()
@@ -604,6 +607,7 @@ def test_payload_redirects_are_followed_only_within_the_target(redirect_site):
     rows = {row["id"]: row for row in result["rows"]}
     assert rows["off"]["status"] == "ERROR" and "elsewhere.invalid" in rows["off"]["reason"]
     assert rows["off"]["http_code"] == 302
+    assert rows["tricky"]["status"] == "ERROR" and rows["tricky"]["http_code"] == 302
     assert rows["same"]["status"] == "PASSED" and rows["same"]["http_code"] == 200
     assert rows["plain"]["status"] == "PASSED"
     assert ("127.0.0.1", "/landing", "same") in seen              # same-site redirect followed
