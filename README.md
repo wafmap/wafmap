@@ -64,6 +64,8 @@ pipx install wafmap
 
 No pipx? `pip install wafmap` works too, ideally inside a virtual environment.
 
+What changed in each version is in the [release notes](https://github.com/wafmap/wafmap/releases).
+
 ### Docker
 
 No Python needed. Each release is published to GitHub Container Registry, for Intel and ARM machines:
