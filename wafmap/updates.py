@@ -41,8 +41,10 @@ OFFICIAL_AUTHOR = "wafmap"  # the Hub folder whose plugins are official
 
 # Public keys that may sign plugin indexes: the current key and the next one (rotation means
 # signing with the next key and releasing a wafmap that names a new next key). Raw 32-byte Ed25519
-# keys, base64-encoded. Empty until the maintainer creates the key: updates are then refused.
-UPDATE_KEYS: List[str] = []
+# keys, base64-encoded.
+UPDATE_KEYS: List[str] = [
+    "+32rU4Q6wJmOr1EtpfVclk36iDSfpqkI2SnfF5UixN0=",  # key id 598f10c526010d80, created 14 December 2026
+]
 
 MAX_INDEX_BYTES = 1024 * 1024
 MAX_SIGNATURE_BYTES = 4096
