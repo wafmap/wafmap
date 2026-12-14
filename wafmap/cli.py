@@ -719,7 +719,7 @@ def discover(url: Optional[str], verbose: bool, debug: bool, user_agent: Optiona
 
 
 _COVERAGE_TEXT = {
-    level: (level.lower(), colour, sigtest.COVERAGE_MEANING[level])
+    level: (level.lower(), colour)
     for level, colour in (("HIGH", ui.DEFENSE), ("MEDIUM", ui.CAUTION), ("LOW", ui.THROUGH))
 }
 _HEADLINE_COLOUR = {"through": ui.THROUGH, "defense": ui.DEFENSE, "unknown": ui.CAUTION}
@@ -747,14 +747,13 @@ def _print_test_summary(summary: dict, baseline: dict, stopped: Optional[str], r
         ui.paragraph(f"{summary['reached_app']} of them reached the app and caused an error in the response. "
                      "The app may be vulnerable, not just unprotected.", style={"fg": ui.THROUGH})
     if summary.get("dropped"):
-        ui.paragraph(f"{summary['dropped']} of the blocked payloads got no response at all: the connection was "
-                     "closed or reset. Some WAFs and IPSes block by dropping instead of answering.",
-                     style={"fg": ui.DEFENSE})
+        ui.paragraph(sigtest.dropped_note(summary), style={"fg": ui.CAUTION})
     if stopped:
         ui.paragraph(stopped, style={"fg": ui.CAUTION})
 
-    if summary["coverage"]:
-        word, colour, meaning = _COVERAGE_TEXT[summary["coverage"]]
+    level, meaning = sigtest.shown_coverage(summary)
+    if level:
+        word, colour = _COVERAGE_TEXT[level]
         coverage = click.style(word, fg=colour, bold=True) + ui.dim(f"  {meaning}")
         if sigtest.coverage_basis(summary):
             coverage += ui.dim(f" ({sigtest.coverage_basis(summary)})")
@@ -763,6 +762,11 @@ def _print_test_summary(summary: dict, baseline: dict, stopped: Optional[str], r
     pairs = [
         ("Normal request", f"HTTP {baseline.get('status_code')}"),
         ("Blocked", f"{blocked} ({summary['blocked_pct']}%)"),
+    ]
+    if summary.get("dropped"):
+        pairs += [("  confirmed", f"{summary['confirmed_blocked']} ({summary['confirmed_pct']}%), block page or status"),
+                  ("  possibly", f"{summary['dropped']}, connection dropped")]
+    pairs += [
         ("Got through", f"{passed} ({summary['passed_pct']}%)"),
     ]
     if summary["rate_limited"]:
@@ -983,6 +987,9 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
                 row["reason"],
                 row.get("placement", "query"),
                 row.get("cve", ""),
+                row.get("basis"),
+                row.get("plugin_id"),
+                row.get("plugin_version"),
             ]
             for row in sorted_rows
         ],

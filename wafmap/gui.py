@@ -756,9 +756,12 @@ HTML_PAGE = r"""<!doctype html>
         : !s.usable ? '<span class="is-unknown">No payload got a usable response.</span>'
         : s.passed
           ? '<span class="k-through">' + esc(s.passed) + " of " + plural(s.usable, "payload") + " got through.</span> " + esc(s.blocked) + (s.blocked === 1 ? " was" : " were") + " blocked."
-          : '<span class="k-defense">All ' + plural(s.blocked, "payload") + " that got a response were blocked.</span>";
+          : s.dropped && s.confirmed_blocked === 0
+            ? '<span class="is-unknown">No payload got through, but none of the ' + esc(s.blocked) + " blocks is confirmed: each was a dropped connection.</span>"
+          : '<span class="k-defense">All ' + plural(s.blocked, "payload") + " that got a response were blocked" + (s.dropped ? "; " + esc(s.dropped) + " of them only by a dropped connection" : "") + ".</span>";
       if (s.reached_app) headline += ' <span class="k-through">' + plural(s.reached_app, "payload") + " reached the app and caused an error: it may be vulnerable.</span>";
-      if (s.dropped) headline += " " + esc(s.dropped) + " of the blocked payloads got no response: the connection was closed or reset, which is how some WAFs block.";
+      if (s.dropped) headline += " " + esc(s.dropped) + " of the blocked payloads got no response while the site still answered a normal request: some WAFs block this way, so they count as possibly blocked and coverage leaves them out.";
+      const cov = "confirmed_coverage" in s ? s.confirmed_coverage : s.coverage;
       const waits = data.rate_limit_waits || {};
       const notes = (data.stopped ? '<p class="note">' + esc(data.stopped) + "</p>" : "") +
         (waits.count ? '<p style="color:var(--muted);font-size:.85rem;margin:0">Waited ' + esc(waits.seconds) + " s for the site's rate limit (" + (waits.count === 1 ? "once" : esc(waits.count) + " times") + "), then sent those payloads again.</p>" : "") +
@@ -770,11 +773,11 @@ HTML_PAGE = r"""<!doctype html>
       return head(headline, sub) + notes +
         '<div><div class="split" role="img" aria-label="' + esc(s.blocked) + " blocked, " + esc(s.passed) + " got through, " + esc(s.errors) + ' errors">' +
           '<i style="width:' + pct(s.blocked) + '%;background:var(--defense)"></i><i style="width:' + pct(s.passed) + '%;background:var(--through)"></i><i style="width:' + pct(other) + '%;background:var(--idle)"></i></div>' +
-          '<div class="legend"><span><i class="swatch" style="background:var(--defense)"></i>Blocked <b>' + esc(s.blocked) + "</b></span>" +
+          '<div class="legend"><span><i class="swatch" style="background:var(--defense)"></i>Blocked <b>' + esc(s.blocked) + "</b>" + (s.dropped ? " (" + esc(s.confirmed_blocked) + " confirmed, " + esc(s.dropped) + " possibly)" : "") + "</span>" +
           '<span><i class="swatch" style="background:var(--through)"></i>Got through <b>' + esc(s.passed) + "</b></span>" +
           '<span><i class="swatch" style="background:var(--idle)"></i>No answer or rate limited <b>' + esc(other) + "</b></span>" +
-          "<span>Coverage <b>" + esc(s.coverage ? String(s.coverage).toLowerCase() : "not measured") + "</b>" +
-            (s.coverage && s.usable < s.planned ? " (based on " + esc(s.usable) + " of " + esc(s.planned) + " payloads)" : "") + "</span></div></div>" +
+          "<span>Coverage <b>" + esc(cov ? String(cov).toLowerCase() : "not measured") + "</b>" +
+            (cov && s.usable < s.planned ? " (based on " + esc(s.usable) + " of " + esc(s.planned) + " payloads)" : "") + "</span></div></div>" +
         placeTable +
         '<div><div class="filters" role="group" aria-label="Filter results">' + filters + '</div><div id="test-table">' + testTable("all") + "</div></div>";
     }
@@ -1220,7 +1223,8 @@ def export_shape(data: Dict[str, Any]) -> Dict[str, Any]:
     if data.get("command") != "test":
         return data
     rows = [[r.get("category"), r.get("cwe"), r.get("id"), r.get("payload_raw", r.get("payload_display")),
-             r.get("status"), r.get("http_code"), r.get("reason"), r.get("placement", "query"), r.get("cve", "")]
+             r.get("status"), r.get("http_code"), r.get("reason"), r.get("placement", "query"), r.get("cve", ""),
+             r.get("basis"), r.get("plugin_id"), r.get("plugin_version")]
             for r in data.get("results") or []]
     return {**data, "command": "signatures", "results": rows}
 
@@ -1494,7 +1498,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
         if fmt == "html":
             body, mimetype = render_html_report(export), "text/html"
         else:
-            body, mimetype = json.dumps(export, indent=2), "application/json"
+            body, mimetype = json.dumps({"wafmap_version": __version__, **export}, indent=2), "application/json"
         name = report_filename(export, fmt)
         return Response(body, mimetype=mimetype, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 

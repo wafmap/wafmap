@@ -43,7 +43,7 @@ A WAF that is deployed isn't necessarily a WAF that blocks. Rules get switched t
 |---|---|
 | **Vendor-independent** | The same tests and the same verdicts whichever CDN or WAF is in front. wafmap isn't affiliated with any vendor it detects. |
 | **Evidence, not guesses** | Each vendor is *confirmed* or only *possible*, and `-v` shows the headers, cookies, DNS or IP ranges behind it. Each payload result records the HTTP status and the reason for its verdict. |
-| **Honest about uncertainty** | Inconclusive results are reported as inconclusive. A payload that reached the app is flagged separately from one that got through. Drops are counted separately, too. |
+| **Honest about uncertainty** | Inconclusive results are reported as inconclusive. A payload that reached the app is flagged separately from one that got through. A dropped connection is re-checked and counts only as a possible block. |
 | **Outside-in and lightweight** | It runs from your machine and sends ordinary HTTP requests. No agent, no account, no access to the site's configuration. |
 | **Repeatable** | The same plugins every run, JSON and HTML reports, and `-y` for scripts, so you can compare before and after a change. |
 | **Safe by design** | It asks you to confirm you're authorised, never sends a payload on to another site, caps rate-limit tests, and leaves out test strings for CVEs that are still being exploited. |
@@ -175,8 +175,10 @@ A WAF rule only buys time until the server is patched. A blocked request doesn't
 - **Blocked** means the WAF, or something in front of the site, refused the payload. It doesn't prove the application is safe: another payload, placement or encoding might get through.
 - **Got through** means the payload reached the site without being refused. It doesn't prove the application is vulnerable, only that the perimeter didn't stop it.
 - **Reached app** means the application answered with an error that matches the attack, so the payload got all the way to it. Look at these first.
-- **Dropped:** some WAFs block by closing the connection instead of answering. wafmap counts a dropped connection as blocked and reports how many there were. A site that goes down during a run causes drops too, so check the site is still up when the number is high.
-- **Coverage** (HIGH, MEDIUM or LOW) is the share of answered payloads that were blocked: 80% or more is HIGH, 50% or more is MEDIUM. Payloads that errored or were rate-limited don't count either way.
+- **Dropped:** some WAFs block by closing the connection instead of answering. After each dropped connection wafmap sends the normal request again. If the site answers it, the payload counts as *possibly blocked*. If the site doesn't answer that either, it has gone down: the payload is reported as no answer, and after three in a row the run stops.
+- **Confirmed blocked** means a block page or a blocking status the normal request didn't get. Possible blocks are counted as blocked but shown separately.
+- **Coverage** (HIGH, MEDIUM or LOW) is the share of answered payloads that were confirmed blocked: 80% or more is HIGH, 50% or more is MEDIUM. Possible blocks count as answered but not as blocked. Payloads that errored or were rate-limited don't count either way.
+- **JSON exports** start with `wafmap_version`. Each result row says why it counts as blocked (`block_page`, `status` or `dropped`) and which plugin, by ID and version, sent it. The summary's `blocked`, `blocked_pct` and `coverage` still count possible blocks, as in 1.0; `confirmed_blocked`, `confirmed_pct` and `confirmed_coverage` don't.
 - **Possible** vendors are based on weaker signals. Treat them as leads to check, not findings.
 
 Results describe one site, from one place, at one time. Run the same test again after a change to compare.

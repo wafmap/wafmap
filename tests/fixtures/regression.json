@@ -1082,7 +1082,10 @@
    "reached_app",
    "dropped",
    "error_signature_matched",
-   "placement"
+   "placement",
+   "basis",
+   "plugin_id",
+   "plugin_version"
   ],
   "summary_fields": [
    "total",
@@ -1096,7 +1099,10 @@
    "usable",
    "blocked_pct",
    "passed_pct",
-   "coverage"
+   "coverage",
+   "confirmed_blocked",
+   "confirmed_pct",
+   "confirmed_coverage"
   ]
  }
 }

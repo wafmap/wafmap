@@ -12,9 +12,15 @@ sends each payload and classifies the response:
 - PASSED: anything else that came back. If the response holds an app error
   from the plugin's error_signatures (e.g. a SQL error), the payload reached
   the application: it is marked reached_app.
-  A connection the site closes or resets without answering, when the normal
-  request just before got through, is a block too (some WAFs and IPSes drop
-  instead of answering): it is marked dropped.
+- A connection the site closes or resets without answering is how some WAFs
+  and IPSes block. wafmap sends the normal request again right after: if the
+  site answers it, the payload counts as BLOCKED with basis "dropped" (a
+  possible block, kept out of the confirmed figures); if it doesn't, the site
+  itself stopped responding, the row is ERROR, and after STOP_AFTER_SITE_DOWN
+  in a row the run stops.
+  Every BLOCKED row has a basis: "block_page", "status" or "dropped".
+  summarize() reports blocked (all three, as in 1.0) and confirmed_blocked
+  (block page or status only), with coverage and confirmed_coverage.
 - RATE_LIMITED: HTTP 429 that is not a known block page. When the site says how
   long to wait (Retry-After, up to MAX_RETRY_WAIT seconds), the payload is sent
   again after that wait, up to RETRIES_PER_PAYLOAD times; only a payload still
@@ -58,6 +64,7 @@ BLOCK_STATUSES = {401, 403, 406, 451}
 DEFAULT_PARAM = "q"
 BASELINE_VALUE = "wafmap"
 STOP_AFTER_RATE_LIMITED = 3
+STOP_AFTER_SITE_DOWN = 3  # Drops in a row whose normal request failed too: the site is down, stop.
 MAX_RETRY_WAIT = 30      # Longest Retry-After wafmap waits out before sending a payload again.
 RETRIES_PER_PAYLOAD = 2  # How often one payload is sent again after a 429.
 MAX_DELAY = 10           # Longest pause allowed between payloads (--delay).
@@ -324,17 +331,35 @@ def _no_response_reason(exc: Exception, timeout: int) -> str:
 
 def classify_no_response(exc: Exception, timeout: int) -> dict:
     """
-    A payload that got no response. The normal request just before it got one, so
-    a connection the site closed or reset is how some WAFs and IPSes block
-    (ModSecurity's drop action, F5, Fortinet): that counts as blocked, marked
-    dropped. A timeout says nothing either way, so it stays an error.
+    A payload that got no response. A connection the site closed or reset is how
+    some WAFs and IPSes block (ModSecurity's drop action, F5, Fortinet): that
+    counts as blocked, marked dropped, until recheck_site() says the site itself
+    went down. A timeout says nothing either way, so it stays an error.
     """
     if isinstance(exc, requests.exceptions.ProxyError):  # the proxy failed, not the site
         return {"status": ERROR, "reason": "the proxy failed", "vendor": None, "reached_app": False}
     if isinstance(exc, requests.ConnectionError) and not isinstance(exc, requests.Timeout):
         return {"status": BLOCKED, "reason": "connection closed or reset without a response (dropped)",
-                "vendor": None, "reached_app": False, "dropped": True}
+                "vendor": None, "reached_app": False, "dropped": True, "basis": "dropped"}
     return {"status": ERROR, "reason": _no_response_reason(exc, timeout), "vendor": None, "reached_app": False}
+
+
+def recheck_site(session, url: str, placement: str, timeout: int) -> Optional[str]:
+    """
+    After a dropped payload, send the harmless normal request again: the placement's own
+    for an extra placement (form, JSON, cookie, Referer), otherwise the query string one.
+    None if the site answered it (the drop was the payload's); else why the site looks down.
+    """
+    try:
+        if placement in PLACEMENTS and placement != "query":
+            resp = _send_placed(session, url, {}, BASELINE_VALUE, timeout, placement)
+        else:
+            resp = session.get(url, params={DEFAULT_PARAM: BASELINE_VALUE}, timeout=timeout)
+    except requests.RequestException as exc:
+        return f"no response, and the normal request sent after it got none either ({_no_response_reason(exc, timeout)})"
+    if 500 <= resp.status_code < 600:
+        return f"no response, and the normal request sent after it got HTTP {resp.status_code}"
+    return None
 
 
 def baseline_request(session, url: str, timeout: int, hosts: Optional[Set[str]] = None) -> dict:
@@ -431,7 +456,8 @@ def classify(resp, plugin: dict, baseline_status: Optional[int], match_block=Non
     # A known block page first: Kasada and Cloudflare, for instance, block with a 429.
     block = match_block(_as_fetch_result(resp))
     if block:
-        return {"status": BLOCKED, "reason": f"{block[0]} block page", "vendor": block[0], "reached_app": False}
+        return {"status": BLOCKED, "reason": f"{block[0]} block page", "vendor": block[0], "reached_app": False,
+                "basis": "block_page"}
     if code == 429:
         return {"status": RATE_LIMITED, "reason": "HTTP 429", "vendor": None, "reached_app": False}
     offsite = getattr(resp, "wafmap_offsite", None)
@@ -441,7 +467,8 @@ def classify(resp, plugin: dict, baseline_status: Optional[int], match_block=Non
     match = plugin.get("match_criteria") or {}
     statuses = (BLOCK_STATUSES | _normalize_statuses(match.get("blocked_statuses"))) - {baseline_status}
     if code in statuses:
-        return {"status": BLOCKED, "reason": f"HTTP {code}", "vendor": None, "reached_app": False}
+        return {"status": BLOCKED, "reason": f"HTTP {code}", "vendor": None, "reached_app": False,
+                "basis": "status"}
     app_error = _app_error(getattr(resp, "text", ""), match.get("error_signatures"))
     if app_error:
         return {"status": PASSED, "reason": f'response contains "{app_error}"',
@@ -507,7 +534,17 @@ def _row(plugin: dict, payload: dict, http_code: Any, verdict: dict, placement: 
         # Older name for reached_app, kept for report readers.
         "error_signature_matched": verdict["reached_app"],
         "placement": placement,
+        # Why a BLOCKED row counts as blocked: "block_page", "status" or "dropped"; None otherwise.
+        "basis": verdict.get("basis") if verdict["status"] == BLOCKED else None,
+        "plugin_id": plugin_id(plugin),
+        "plugin_version": str(plugin["version"]) if plugin.get("version") not in (None, "") else None,
     }
+
+
+def plugin_id(plugin: dict) -> str:
+    """A plugin's `id`, or its name lowercased when it has none."""
+    value = plugin.get("id")
+    return str(value) if value not in (None, "") else str(plugin.get("name", "")).lower()
 
 
 def run_signature_test(
@@ -580,6 +617,7 @@ def _send_payloads(session, url, plugins, timeout, placements, baseline, result,
         return result
 
     in_a_row = 0
+    down_in_a_row = 0
     match_block = block_page_matcher()
     for plugin, payload, placement in [(payload_plugin(pl, pa), pa, where) for pl in plugins
                                        for pa in pl.get("payloads") or []
@@ -602,6 +640,11 @@ def _send_payloads(session, url, plugins, timeout, placements, baseline, result,
             except requests.RequestException as exc:
                 verdict = classify_no_response(exc, timeout)
                 code = "ERR"
+                if verdict.get("dropped"):
+                    down = recheck_site(session, url, placement, timeout)
+                    if down:
+                        verdict = {"status": ERROR, "reason": f"site stopped responding: {down}",
+                                   "vendor": None, "reached_app": False, "site_down": True}
             if verdict["status"] != RATE_LIMITED:
                 break
             wait = retry_after(resp)
@@ -629,6 +672,12 @@ def _send_payloads(session, url, plugins, timeout, placements, baseline, result,
         if on_progress:
             on_progress(len(result["rows"]), str(plugin.get("name", "")))
         in_a_row = in_a_row + 1 if verdict["status"] == RATE_LIMITED else 0
+        down_in_a_row = down_in_a_row + 1 if verdict.get("site_down") else 0
+        if down_in_a_row >= STOP_AFTER_SITE_DOWN:
+            result["stopped"] = (f"Stopped early: the site stopped responding. {STOP_AFTER_SITE_DOWN} payloads in a "
+                                 "row got no response, and neither did the normal request sent after each. "
+                                 f"Sent {len(result['rows'])} of {planned} payloads.")
+            return result
         if in_a_row >= STOP_AFTER_RATE_LIMITED:
             result["stopped"] = (f"Stopped early: {STOP_AFTER_RATE_LIMITED} responses in a row were "
                                  f"HTTP 429. Sent {len(result['rows'])} of {planned} payloads. "
@@ -637,23 +686,27 @@ def _send_payloads(session, url, plugins, timeout, placements, baseline, result,
     return result
 
 
+def _coverage_level(pct: float, usable: int) -> Optional[str]:
+    if not usable:
+        return None
+    return "HIGH" if pct >= 80 else "MEDIUM" if pct >= 50 else "LOW"
+
+
 def summarize(rows: List[dict], planned: Optional[int] = None) -> dict:
     """
     Counts plus coverage: the share of payloads with a usable answer (blocked or
     got through) that were blocked. No usable answers means no coverage (None).
+    blocked, blocked_pct and coverage count dropped connections as blocked, as in
+    1.0; confirmed_blocked, confirmed_pct and confirmed_coverage count only block
+    pages and blocking statuses (same denominator). People see the confirmed ones.
     """
     count = lambda status: sum(1 for row in rows if row["status"] == status)  # noqa: E731
     blocked, passed = count(BLOCKED), count(PASSED)
+    confirmed = sum(1 for row in rows if row["status"] == BLOCKED and not row.get("dropped"))
     usable = blocked + passed
     blocked_pct = blocked / usable * 100 if usable else 0.0
-    if not usable:
-        coverage = None
-    elif blocked_pct >= 80:
-        coverage = "HIGH"
-    elif blocked_pct >= 50:
-        coverage = "MEDIUM"
-    else:
-        coverage = "LOW"
+    confirmed_pct = confirmed / usable * 100 if usable else 0.0
+    coverage = _coverage_level(blocked_pct, usable)
     return {
         "total": len(rows),
         "planned": planned if planned is not None else len(rows),
@@ -667,6 +720,9 @@ def summarize(rows: List[dict], planned: Optional[int] = None) -> dict:
         "blocked_pct": round(blocked_pct, 1),
         "passed_pct": round(passed / usable * 100 if usable else 0.0, 1),
         "coverage": coverage,
+        "confirmed_blocked": confirmed,
+        "confirmed_pct": round(confirmed_pct, 1),
+        "confirmed_coverage": _coverage_level(confirmed_pct, usable),
         **({"by_placement": _by_placement(rows)} if len({r.get("placement", "query") for r in rows}) > 1 else {}),
     }
 
@@ -697,18 +753,58 @@ COVERAGE_MEANING = {
 }
 
 
+CONFIRMED_COVERAGE_MEANING = {
+    "HIGH": "80% or more of the payloads were confirmed blocked",
+    "MEDIUM": "50-79% of the payloads were confirmed blocked",
+    "LOW": "under 50% of the payloads were confirmed blocked",
+}
+
+
+def shown_coverage(summary: dict) -> Tuple[Optional[str], str]:
+    """
+    (level, meaning) to show people: confirmed coverage, which leaves dropped connections
+    out. An export from before 1.1 has no confirmed figures, so it shows its coverage.
+    """
+    if "confirmed_coverage" in summary:
+        level = summary["confirmed_coverage"]
+        # With no drops the two are the same, and "blocked" says it plainly.
+        meanings = CONFIRMED_COVERAGE_MEANING if summary.get("dropped") else COVERAGE_MEANING
+        return level, (meanings[level] if level else "")
+    level = summary.get("coverage")
+    return level, (COVERAGE_MEANING[level] if level else "")
+
+
+def dropped_note(summary: dict) -> str:
+    """The sentence about dropped connections, or "" when there were none."""
+    dropped = summary.get("dropped") or 0
+    if not dropped:
+        return ""
+    one = dropped == 1
+    return (f"{dropped} of the blocked payloads got no response: the connection was closed or reset, while the site "
+            "still answered a normal request. Some WAFs and IPSes block this way, so "
+            f"{'it counts' if one else 'they count'} as possibly blocked, not confirmed, and coverage leaves "
+            f"{'it' if one else 'them'} out.")
+
+
 def summary_headline(summary: dict) -> Tuple[str, str]:
     """The one-line verdict and its kind: "through", "defense" or "unknown"."""
     if not summary["usable"]:
         return "No payload got a usable response.", "unknown"
     if summary["passed"]:
         return f"{summary['passed']} of {summary['usable']} payloads got through.", "through"
+    dropped = summary.get("dropped") or 0
+    if dropped and "confirmed_blocked" in summary:
+        if not summary["confirmed_blocked"]:
+            return (f"No payload got through, but none of the {summary['blocked']} blocks is confirmed: "
+                    "each was a dropped connection.", "unknown")
+        return (f"All {summary['blocked']} payloads that got a response were blocked; "
+                f"{dropped} of them only by a dropped connection.", "defense")
     return f"All {summary['blocked']} payloads that got a response were blocked.", "defense"
 
 
 def coverage_basis(summary: dict) -> str:
     """How many payloads coverage rests on, when some got no usable answer; else ""."""
-    if summary["coverage"] and summary["usable"] < summary["planned"]:
+    if shown_coverage(summary)[0] and summary["usable"] < summary["planned"]:
         return f"based on {summary['usable']} of {summary['planned']} payloads"
     return ""
 
@@ -751,6 +847,7 @@ def test_signatures(
                 "reached_app": row["reached_app"],
                 "error_signature_matched": row["reached_app"],
                 "error": row["status"] == ERROR,
+                "basis": row.get("basis"),
             }
         else:
             results[key] = blocked

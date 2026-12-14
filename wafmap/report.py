@@ -466,13 +466,16 @@ def _test_summary_html(data: Dict[str, Any]) -> str:
 
     blocked, passed = summary.get("blocked", 0), summary.get("passed", 0)
     unanswered = summary.get("errors", 0) + summary.get("rate_limited", 0)
-    coverage = summary.get("coverage")
+    coverage, meaning = sigtest.shown_coverage(summary)
     cov_cls = _COVERAGE_CLASS.get(coverage, "")
     stats = [
         f'<div class="stat"><div class="label">Got through</div><div class="value through">{_e(passed)} '
         f'<small>{_e(summary.get("passed_pct", 0))}%</small></div></div>',
         f'<div class="stat"><div class="label">Blocked</div><div class="value blocked">{_e(blocked)} '
-        f'<small>{_e(summary.get("blocked_pct", 0))}%</small></div></div>',
+        f'<small>{_e(summary.get("blocked_pct", 0))}%</small></div>'
+        + (f'<div class="small">{_e(summary.get("confirmed_blocked", 0))} confirmed, '
+           f'{_e(summary["dropped"])} possibly (dropped)</div>' if summary.get("dropped") else "")
+        + '</div>',
         f'<div class="stat"><div class="label">No answer or rate limited</div>'
         f'<div class="value{" caution" if unanswered else ""}">{_e(unanswered)}</div></div>',
         f'<div class="stat"><div class="label">Coverage</div><div class="value {cov_cls}">'
@@ -490,13 +493,12 @@ def _test_summary_html(data: Dict[str, Any]) -> str:
     if coverage:
         basis = sigtest.coverage_basis(summary)
         html += _note(f'Coverage is <b class="{cov_cls}">{_e(coverage.lower())}</b>: '
-                      f'{_e(sigtest.COVERAGE_MEANING[coverage])}{_e(f" ({basis})" if basis else "")}.')
+                      f'{_e(meaning)}{_e(f" ({basis})" if basis else "")}.')
     if summary.get("reached_app"):
         html += _note(f"{_e(summary['reached_app'])} of them reached the app and caused an error in the response. "
                       "The app may be vulnerable, not just unprotected.", bad=True)
     if summary.get("dropped"):
-        html += _note(f"{_e(summary['dropped'])} of the blocked payloads got no response at all: the connection was "
-                      "closed or reset. Some WAFs and IPSes block by dropping instead of answering.")
+        html += _note(_e(sigtest.dropped_note(summary)))
     if data.get("stopped"):
         html += _note(_e(data["stopped"]))
     waits = data.get("rate_limit_waits") or {}
@@ -718,5 +720,5 @@ def _generate_rate_limit_html(data: Dict[str, Any]) -> str:
 
 
 def generate_json_report(data: Dict[str, Any], output_path: str) -> None:
-    """Generate JSON report"""
-    Path(output_path).write_text(json.dumps(data, indent=2), encoding="utf-8")
+    """Write a JSON report. `wafmap_version` (first key) says which wafmap wrote it."""
+    Path(output_path).write_text(json.dumps({"wafmap_version": __version__, **data}, indent=2), encoding="utf-8")

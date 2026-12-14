@@ -613,3 +613,107 @@ def test_payload_redirects_are_followed_only_within_the_target(redirect_site):
     assert ("127.0.0.1", "/landing", "same") in seen              # same-site redirect followed
     assert not any(path == "/catch" for _, path, _ in seen)       # the other site never got the payload
     assert "get_redirect_target" not in vars(session)             # the session is left as it was
+
+
+# ---- Dropped connections are re-checked (D5) ----
+
+class _FlakySite:
+    """A site scripted per request: each entry is an HTTP status or "drop" (connection reset).
+    The normal request (q=wafmap) follows `normal`, a list consumed in order (the last repeats)."""
+
+    def __init__(self, payloads, normal):
+        self.payloads, self.normal, self.normal_calls = list(payloads), list(normal), 0
+
+    @staticmethod
+    def _answer(what):
+        import requests
+
+        if what == "drop":
+            raise requests.ConnectionError("Connection reset by peer")
+        return _Answer(what)
+
+    def get(self, url, params=None, timeout=5, headers=None):
+        if (params or {}).get("q") == signature_tests.BASELINE_VALUE:
+            self.normal_calls += 1
+            return self._answer(self.normal.pop(0) if len(self.normal) > 1 else self.normal[0])
+        return self._answer(self.payloads.pop(0) if len(self.payloads) > 1 else self.payloads[0])
+
+
+def test_a_site_that_goes_down_mid_run_is_an_error_and_stops_the_run_not_a_block():
+    # Three payloads blocked with 403, then the site dies: payloads and normal requests both drop.
+    site = _FlakySite([403, 403, 403, "drop"], normal=[200, "drop"])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(10), site)
+    statuses = [row["status"] for row in run["rows"]]
+    assert statuses == ["BLOCKED"] * 3 + ["ERROR"] * signature_tests.STOP_AFTER_SITE_DOWN
+    assert "site stopped responding" in run["rows"][-1]["reason"]
+    assert run["stopped"].startswith("Stopped early: the site stopped responding.")
+    assert "Sent 6 of 10 payloads" in run["stopped"]
+    summary = signature_tests.summarize(run["rows"], run["planned"])
+    assert summary["blocked"] == 3 and summary["dropped"] == 0 and summary["errors"] == 3
+    assert [row["basis"] for row in run["rows"][:3]] == ["status"] * 3
+
+
+def test_a_drop_while_the_site_still_answers_is_a_possible_block_left_out_of_confirmed_coverage():
+    site = _FlakySite([403, "drop", "drop", 403], normal=[200])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(4), site)
+    assert [row["basis"] for row in run["rows"]] == ["status", "dropped", "dropped", "status"]
+    assert all(row["status"] == "BLOCKED" for row in run["rows"]) and run["stopped"] is None
+    assert site.normal_calls == 3  # the first normal request, then one after each drop
+    summary = signature_tests.summarize(run["rows"], run["planned"])
+    # 1.0's fields keep their meaning: drops count as blocked there.
+    assert (summary["blocked"], summary["blocked_pct"], summary["coverage"]) == (4, 100.0, "HIGH")
+    assert (summary["confirmed_blocked"], summary["confirmed_pct"], summary["confirmed_coverage"]) == (2, 50.0, "MEDIUM")
+    assert signature_tests.shown_coverage(summary) == ("MEDIUM", "50-79% of the payloads were confirmed blocked")
+    text, kind = signature_tests.summary_headline(summary)
+    assert kind == "defense" and "2 of them only by a dropped connection" in text
+    assert "possibly blocked" in signature_tests.dropped_note(summary)
+
+
+def test_only_drops_is_not_reported_as_a_defense():
+    site = _FlakySite(["drop"], normal=[200])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(3), site)
+    summary = signature_tests.summarize(run["rows"], run["planned"])
+    text, kind = signature_tests.summary_headline(summary)
+    assert kind == "unknown" and "none of the 3 blocks is confirmed" in text
+    assert summary["confirmed_coverage"] == "LOW" and summary["coverage"] == "HIGH"
+
+
+def test_a_site_that_flaps_once_does_not_stop_the_run():
+    # One payload drops while the site blips (its normal request drops too), then all is well again.
+    site = _FlakySite([403, "drop", 403, 403], normal=[200, "drop", 200])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(4), site)
+    assert [row["status"] for row in run["rows"]] == ["BLOCKED", "ERROR", "BLOCKED", "BLOCKED"]
+    assert run["stopped"] is None
+
+
+def test_a_server_error_on_the_recheck_means_the_site_is_failing():
+    site = _FlakySite(["drop"], normal=[200, 503])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(1), site)
+    assert run["rows"][0]["status"] == "ERROR" and "HTTP 503" in run["rows"][0]["reason"]
+
+
+def test_the_recheck_for_an_extra_placement_uses_that_placements_normal_request():
+    sent = []
+
+    class _Session:
+        def post(self, url, data=None, json=None, timeout=5):
+            sent.append(("post", data, json))
+            return _Answer(200)
+
+    assert signature_tests.recheck_site(_Session(), "https://site.test/", "json", 5) is None
+    assert sent == [("post", None, {"q": signature_tests.BASELINE_VALUE})]
+
+
+def test_rows_carry_the_plugin_id_and_version():
+    verdict = {"status": "PASSED", "reason": "HTTP 200", "vendor": None, "reached_app": False}
+    plain = signature_tests._row({"name": "SQL_Injection"}, {"id": "1", "payload": "p"}, 200, verdict)
+    assert (plain["plugin_id"], plain["plugin_version"], plain["basis"]) == ("sql_injection", None, None)
+    tagged = signature_tests._row({"name": "X", "id": "acme-sqli", "version": "1.2.0"}, {"id": "1", "payload": "p"},
+                                  200, verdict)
+    assert (tagged["plugin_id"], tagged["plugin_version"]) == ("acme-sqli", "1.2.0")
+
+
+def test_a_1_0_summary_without_confirmed_figures_still_shows_its_coverage():
+    old = {"usable": 4, "planned": 4, "passed": 0, "blocked": 4, "coverage": "HIGH", "dropped": 1}
+    assert signature_tests.shown_coverage(old) == ("HIGH", "80% or more of the payloads were blocked")
+    assert signature_tests.summary_headline(old) == ("All 4 payloads that got a response were blocked.", "defense")
