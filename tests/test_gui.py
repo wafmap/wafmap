@@ -886,12 +886,12 @@ def test_gui_desktop_cookie_is_lax_and_works_without_the_token_address():
     assert "HttpOnly" in first.headers["Set-Cookie"]
 
     # An app may set the cookie itself and never put the token in an address.
-    fresh = gui.create_app(token=DESKTOP_TOKEN, cookie_samesite="Lax").test_client()
-    fresh.set_cookie(gui.token_cookie_name(DESKTOP_TOKEN), DESKTOP_TOKEN, domain="127.0.0.1")
-    health = fresh.get("/api/health", headers=local)
+    # (The Cookie header, not set_cookie(): its arguments changed between Werkzeug versions.)
+    fresh = gui.create_app(token=DESKTOP_TOKEN, cookie_samesite="Lax").test_client(use_cookies=False)
+    name = gui.token_cookie_name(DESKTOP_TOKEN)
+    health = fresh.get("/api/health", headers={**local, "Cookie": f"{name}={DESKTOP_TOKEN}"})
     assert health.status_code == 200 and health.get_json()["protocol"] == 1
-    fresh.set_cookie(gui.token_cookie_name(DESKTOP_TOKEN), "b" * 64, domain="127.0.0.1")
-    assert fresh.get("/api/health", headers=local).status_code == 401
+    assert fresh.get("/api/health", headers={**local, "Cookie": f"{name}={'b' * 64}"}).status_code == 401
     assert fresh.post("/api/discover", json={"url": "https://example.com"},
                       headers={**local, "Origin": "https://evil.example"}).status_code == 403
 
