@@ -341,6 +341,8 @@ def _print_evidence(found: Discovery, names: List[str]) -> None:
         for i, item in enumerate(info.get("evidence", [info])):
             value = str(item.get("value", ""))
             extras = []
+            if i == 0 and info.get("source"):
+                extras.append(f"{info['source']} plugin")
             if item.get("weight") == "weak":
                 extras.append("weak")
             if item.get("host") and item["host"] != final_host:

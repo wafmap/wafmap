@@ -140,7 +140,19 @@ def _newer(candidate: dict, current: dict) -> bool:
 
 
 def _name(plugin: dict) -> str:
-    return str(plugin.get("name", "")).strip().lower()
+    return plugin_schema.name_key(plugin.get("name", ""))
+
+
+def _download_problem(plugin: dict, kind: str, source: str) -> Optional[str]:
+    """Why a downloaded plugin is skipped: a name that isn't plain printable ASCII (it could pose
+    as another with invisible or lookalike letters), or a community vendor plugin with a regular
+    expression (community vendor plugins match fixed text only)."""
+    name = plugin.get("name")
+    if not isinstance(name, str) or not plugin_schema.PRINTABLE_NAME.fullmatch(name) or not _name(plugin):
+        return "its name must be plain letters, digits and punctuation"
+    if kind == "detection" and source == COMMUNITY and plugin_schema.has_regex(plugin):
+        return "community vendor plugins can't use regular expressions"
+    return None
 
 
 def _with_downloads(kind: str, bundled_dir: str, warnings: List[str]) -> list:
@@ -165,6 +177,10 @@ def _with_downloads(kind: str, bundled_dir: str, warnings: List[str]) -> list:
         by_name = {_name(p): i for i, p in enumerate(plugins)}
         for plugin in _tagged(load_plugins(str(folder), warnings), source):
             if plugin_schema.plugin_kind(plugin) != kind:
+                continue
+            problem = _download_problem(plugin, kind, source)
+            if problem:
+                warnings.append(f"Skipping the downloaded {source} plugin {str(plugin.get('name'))[:64]!r}: {problem}.")
                 continue
             clash = by_name.get(_name(plugin))
             if clash is None:

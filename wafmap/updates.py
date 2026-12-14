@@ -21,6 +21,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tempfile
 from dataclasses import dataclass, field
@@ -31,6 +32,12 @@ HUB = "https://hub.wafmap.com"
 INDEX_NAME = "index.json"
 SIGNATURE_NAME = "index.json.sig"
 STATE_NAME = "state.json"
+# The newest index ever installed here. `plugins reset` keeps it, so an older signed index can't
+# be replayed afterwards to bring back plugins the Hub removed.
+SEEN_NAME = "seen.json"
+# Lowest index sequence this release accepts on a fresh install; raise it to the live index's
+# sequence when releasing, so even a new install can't be fed an older signed index.
+MIN_INDEX_SEQUENCE = 0
 DATA_ENV = "WAFMAP_DATA_DIR"
 HINT_ENV = "WAFMAP_NO_UPDATE_HINT"
 
@@ -97,6 +104,16 @@ def read_state() -> dict:
     return state if isinstance(state, dict) else {}
 
 
+def read_seen() -> dict:
+    """{"sequence": int, "index_sha256": str} of the newest index installed here, or {}."""
+    try:
+        with open(data_dir() / SEEN_NAME, "r", encoding="utf-8") as f:
+            seen = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return seen if isinstance(seen, dict) else {}
+
+
 def last_update() -> Optional[dt.datetime]:
     value = read_state().get("updated_at")
     try:
@@ -151,7 +168,7 @@ def verify_signature(index_bytes: bytes, signature_bytes: bytes, keys: Optional[
         sig = json.loads(signature_bytes.decode("utf-8"))
         signature = base64.b64decode(sig["signature"], validate=True)
         claimed = str(sig.get("key_id", ""))
-    except (ValueError, KeyError, TypeError, UnicodeDecodeError, binascii.Error):
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError, binascii.Error, RecursionError):
         raise UpdateError("the index signature file is not in the expected format") from None
     for encoded in trusted:
         raw = base64.b64decode(encoded)
@@ -170,9 +187,9 @@ def parse_index(index_bytes: bytes, now: Optional[dt.datetime] = None) -> Index:
     now = now or dt.datetime.now(dt.timezone.utc)
     try:
         data = json.loads(index_bytes.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         raise UpdateError("the plugin index is not valid JSON") from None
-    if not isinstance(data, dict) or data.get("schema") != 1:
+    if not isinstance(data, dict) or type(data.get("schema")) is not int or data.get("schema") != 1:
         raise UpdateError("the plugin index is in a format this wafmap doesn't read; update wafmap")
     sequence = data.get("sequence")
     if not isinstance(sequence, int) or isinstance(sequence, bool) or not 0 < sequence < 2 ** 53:
@@ -234,13 +251,7 @@ class Fetcher:
 
     def get(self, rel: str, limit: int) -> bytes:
         if self.folder is not None:
-            path = self.folder / rel
-            try:
-                if path.is_symlink() or path.stat().st_size > limit:
-                    raise UpdateError(f"{rel} in {self.folder} is missing, a link or too large")
-                return path.read_bytes()
-            except OSError:
-                raise UpdateError(f"{rel} is missing from {self.folder}") from None
+            return _read_regular_file(self.folder, rel, limit)
         import requests
 
         session = self.session or requests.Session()
@@ -258,6 +269,31 @@ class Fetcher:
                 return body
         except requests.RequestException as exc:
             raise UpdateError(f"couldn't reach {HUB} ({type(exc).__name__}); nothing was changed") from None
+
+
+def _read_regular_file(folder: Path, rel: str, limit: int) -> bytes:
+    """A plain file inside folder, at most limit bytes: never through a link, never a pipe or
+    device (which could block forever), never outside the folder."""
+    path = folder / rel
+    try:
+        if path.resolve().parent != (folder.resolve() / rel).parent or path.is_symlink():
+            raise UpdateError(f"{rel} in {folder} is a link; copy the site as plain files")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        fd = os.open(path, flags)
+    except OSError:
+        raise UpdateError(f"{rel} is missing from {folder}") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise UpdateError(f"{rel} in {folder} is not a plain file")
+        with os.fdopen(fd, "rb") as f:
+            fd = -1
+            body = f.read(limit + 1)
+    finally:
+        if fd != -1:
+            os.close(fd)
+    if len(body) > limit:
+        raise UpdateError(f"{rel} in {folder} is too large")
+    return body
 
 
 def _user_agent() -> str:
@@ -287,10 +323,15 @@ def fetch_index(fetcher: Fetcher, keys: Optional[List[str]] = None,
     signature = fetcher.get(SIGNATURE_NAME, MAX_SIGNATURE_BYTES)
     verify_signature(index_bytes, signature, keys)
     index = parse_index(index_bytes, now)
-    last = read_state().get("sequence")
-    if isinstance(last, int) and index.sequence < last:
-        raise UpdateError(f"the plugin index is older than the one installed here (sequence {index.sequence} "
+    seen = read_seen()
+    last = max([n for n in (read_state().get("sequence"), seen.get("sequence"), MIN_INDEX_SEQUENCE)
+                if isinstance(n, int) and not isinstance(n, bool)])
+    if index.sequence < last:
+        raise UpdateError(f"the plugin index is older than one already installed here (sequence {index.sequence} "
                           f"< {last}); nothing was changed")
+    if index.sequence == seen.get("sequence") and index.sha256 != seen.get("index_sha256"):
+        raise UpdateError("the plugin index reuses the sequence of a different index installed before; "
+                          "nothing was changed")
     return index
 
 
@@ -364,6 +405,12 @@ def install(fetcher: Fetcher, plan: Plan) -> Plan:
         }
         (staging / STATE_NAME).write_text(json.dumps(state, indent=2), encoding="utf-8")
         _swap(root, staging)
+        previous = read_seen().get("sequence")
+        if not isinstance(previous, int) or plan.index.sequence >= previous:
+            seen = {"sequence": plan.index.sequence, "index_sha256": plan.index.sha256}
+            temp = root / (SEEN_NAME + ".tmp")
+            temp.write_text(json.dumps(seen) + "\n", encoding="utf-8")
+            os.replace(temp, root / SEEN_NAME)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     return plan
@@ -384,7 +431,8 @@ def _swap(root: Path, staging: Path) -> None:
 
 
 def reset() -> bool:
-    """Remove every downloaded plugin and the update state. True when there was something to remove."""
+    """Remove every downloaded plugin and the update state. True when there was something to remove.
+    The record of the newest index installed (seen.json) stays, so an older one can't be replayed."""
     root = data_dir()
     found = False
     for path in (root / "plugins", root / STATE_NAME):

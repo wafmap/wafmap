@@ -14,6 +14,8 @@ from urllib.parse import urlparse
 
 import requests
 
+from wafmap import plugin_schema
+
 MAX_BODY_BYTES = 64 * 1024
 
 STRONG = "strong"
@@ -148,7 +150,7 @@ def _value_matches(value: str, contains: Optional[str], regex: Optional[str]) ->
         return False
     if regex is not None:
         try:
-            return re.search(regex, value, re.IGNORECASE) is not None
+            return re.search(regex, value[:plugin_schema.MAX_REGEX_HEADER], re.IGNORECASE) is not None
         except re.error:
             return False
     return True
@@ -320,6 +322,8 @@ def detect_waf_with_evidence(
             "confidence": confidence,
             "evidence": evidence,
         }
+        if plugin.get("_source") in ("community", "local"):
+            results[plugin["name"]]["source"] = plugin["_source"]  # not maintained by wafmap: say so
         if plugin.get("edge") is True and vendor_type != CDN:
             # A cloud WAF that is also the site's edge network (it proxies and caches).
             results[plugin["name"]]["edge"] = True
@@ -493,7 +497,7 @@ def _block_page_reason(block: dict, result: FetchResult) -> Optional[str]:
     # For IDs and texts with a vendor-specific shape (Akamai's "Reference #18.1234abcd.1700000000.5678ef").
     for pattern in block.get("body_regex") or []:
         try:
-            match = re.search(str(pattern), body, re.IGNORECASE)
+            match = re.search(str(pattern), body[:plugin_schema.MAX_REGEX_BODY], re.IGNORECASE)
         except re.error:
             continue
         if match:

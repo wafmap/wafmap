@@ -54,6 +54,7 @@ from urllib.parse import urljoin, urlsplit
 import requests
 from urllib3.util import parse_url
 
+from . import plugin_schema
 from .discovery import FetchResult, block_page_matcher, match_block_page
 
 BLOCKED = "BLOCKED"
@@ -217,10 +218,11 @@ def select_plugins(plugins: List[dict], only: str) -> Tuple[List[dict], List[str
     wanted = [name.strip() for name in (only or "").split(",") if name.strip()]
     if not wanted:
         return plugins, []
-    by_name = {str(p.get("name", "")).upper(): p for p in plugins if isinstance(p, dict)}
-    unknown = [name for name in wanted if name.upper() not in by_name]
-    keep = {name.upper() for name in wanted}
-    return [p for p in plugins if isinstance(p, dict) and str(p.get("name", "")).upper() in keep], unknown
+    key = plugin_schema.name_key
+    by_name = {key(p.get("name", "")): p for p in plugins if isinstance(p, dict)}
+    unknown = [name for name in wanted if key(name) not in by_name]
+    keep = {key(name) for name in wanted}
+    return [p for p in plugins if isinstance(p, dict) and key(p.get("name", "")) in keep], unknown
 
 
 def plugin_names(plugins: List[dict]) -> List[str]:

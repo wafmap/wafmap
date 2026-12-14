@@ -4,6 +4,7 @@ import base64
 import datetime as dt
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -144,7 +145,7 @@ def test_an_older_index_is_refused(site):
     assert update("--from", str(site.root)).exit_code == 0
     site.write(sequence=199)
     result = update("--from", str(site.root))
-    assert result.exit_code == 1 and "older than the one installed" in result.output
+    assert result.exit_code == 1 and "older than one already installed" in result.output
 
 
 def test_no_trusted_key_means_no_updates(site, monkeypatch):
@@ -372,3 +373,92 @@ def test_a_download_equal_to_the_bundled_copy_is_skipped_quietly(site):
     vendors = [p for p in plugin_loader.load_detection_plugins() if p["name"] == "Cloudflare"]
     assert len(vendors) == 1 and vendors[0]["_source"] == "bundled"
     assert not plugin_loader.detection_warnings
+
+
+# ---- Findings from the 1.2.0 security review ----
+
+def _community_vendor(site, pid, name, extra=""):
+    site.add(author="mallory", pid=pid, text=vendor_text(pid=pid, name=name, author="mallory", extra=extra),
+             kind="detection", min_wafmap_version="1.2.0")
+
+
+@pytest.mark.parametrize("name", ["Akamai​", "Аkamai", "AKAMAI⁠", "akamai"])
+def test_community_vendors_cant_pose_as_a_bundled_one(site, name):
+    _community_vendor(site, "lookalike", name)
+    site.write()
+    assert update("--from", str(site.root), "--community").exit_code == 0
+    vendors = [p for p in plugin_loader.load_detection_plugins() if p["_source"] == "community"]
+    assert vendors == []
+    assert plugin_loader.detection_warnings
+
+
+def test_community_vendor_plugins_cant_use_regular_expressions(site):
+    _community_vendor(site, "regexy", "Regexy Edge", 'block_page:\n  status: [403]\n  body_regex: ["#\\\\d+x"]\n')
+    site.write()
+    assert update("--from", str(site.root), "--community").exit_code == 0
+    assert not [p for p in plugin_loader.load_detection_plugins() if p["name"] == "Regexy Edge"]
+    assert any("regular expressions" in w for w in plugin_loader.detection_warnings)
+
+
+def test_discover_says_when_a_vendor_comes_from_a_community_plugin(site):
+    from wafmap import discovery
+
+    _community_vendor(site, "example-edge", "Example Edge")
+    site.write()
+    assert update("--from", str(site.root), "--community").exit_code == 0
+    found = discovery.detect_waf_with_evidence({"X-Example-Edge": "1"})
+    assert found["Example Edge"]["source"] == "community"
+
+
+def test_reset_keeps_rollback_protection(site, tmp_path):
+    site.add()
+    site.write(sequence=200)
+    assert update("--from", str(site.root)).exit_code == 0
+    older = Site(tmp_path / "older", key=site.key)
+    older.root.mkdir()
+    older.add()
+    older.write(sequence=150)
+    assert updates.reset()
+    result = update("--from", str(older.root))
+    assert result.exit_code == 1 and "older than one already installed" in result.output
+
+
+def test_a_different_index_with_the_same_sequence_is_refused(site, tmp_path):
+    site.add()
+    site.write(sequence=300)
+    assert update("--from", str(site.root)).exit_code == 0
+    other = Site(tmp_path / "other", key=site.key)
+    other.root.mkdir()
+    other.add()
+    other.add(pid="extra-two", text=plugin_text(pid="extra-two", name="HUB_TWO"))
+    other.write(sequence=300)
+    result = update("--from", str(other.root))
+    assert result.exit_code == 1 and "reuses the sequence" in result.output
+
+
+def test_a_deeply_nested_signature_file_is_reported_not_crashed(site):
+    site.add()
+    site.write()
+    (site.root / "index.json.sig").write_text("[" * 4000, encoding="utf-8")
+    result = update("--from", str(site.root))
+    assert result.exit_code == 1 and "not in the expected format" in result.output
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_pipe_in_a_from_folder_is_refused_without_blocking(site):
+    site.add()
+    site.write()
+    (site.root / "index.json").unlink()
+    os.mkfifo(site.root / "index.json")
+    result = update("--from", str(site.root))
+    assert result.exit_code == 1 and "not a plain file" in result.output
+
+
+def test_a_linked_folder_inside_a_from_folder_is_refused(site, tmp_path):
+    site.add()
+    site.write()
+    elsewhere = tmp_path / "elsewhere"
+    (site.root / "plugins" / "wafmap").rename(elsewhere)
+    (site.root / "plugins" / "wafmap").symlink_to(elsewhere)
+    result = update("--from", str(site.root))
+    assert "is a link" in result.output

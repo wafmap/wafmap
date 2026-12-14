@@ -17,8 +17,12 @@ optional metadata) and duplicate_warnings().
 
 import ipaddress
 import re
-from re import _constants as _sre  # Python 3.11+: the parsed form of a regular expression
-from re import _parser as _sre_parse
+import unicodedata
+try:  # Python 3.11+: the parsed form of a regular expression (private modules, so guarded)
+    from re import _constants as _sre
+    from re import _parser as _sre_parse
+except ImportError:  # pragma: no cover - a future Python that renamed them: refuse every regex
+    _sre = _sre_parse = None
 from typing import Any, Dict, List, Optional, Tuple
 
 SCHEMA_VERSION = "1"  # The plugin schema this wafmap reads. A plugin may say schema_version: "1".
@@ -59,7 +63,13 @@ MAX_REGEX_CHARS = 200
 MAX_SIGNALS = 100        # per list: patterns, cookies, cname, block_page body / body_regex / headers
 MAX_IP_RANGES = 2000
 MIN_PREFIX = {4: 8, 6: 16}  # no network broader than a /8 (IPv4) or /16 (IPv6)
-_REPEATS = {_sre.MAX_REPEAT, _sre.MIN_REPEAT, getattr(_sre, "POSSESSIVE_REPEAT", _sre.MAX_REPEAT)}
+_REPEATS = {_sre.MAX_REPEAT, _sre.MIN_REPEAT, getattr(_sre, "POSSESSIVE_REPEAT", _sre.MAX_REPEAT)} if _sre else set()
+LONG_REPEAT = 32  # a repeat allowed more times than this counts as unbounded
+# Regular expressions only ever see this much text, so a slow one stays slow on a small input.
+MAX_REGEX_HEADER = 4096
+MAX_REGEX_BODY = 16 * 1024
+_CATEGORIES = {"CATEGORY_DIGIT": r"\d", "CATEGORY_NOT_DIGIT": r"\D", "CATEGORY_SPACE": r"\s",
+               "CATEGORY_NOT_SPACE": r"\S", "CATEGORY_WORD": r"\w", "CATEGORY_NOT_WORD": r"\W"}
 
 
 def structure_problem(data: Any) -> Optional[str]:
@@ -346,20 +356,147 @@ def _regex_shape(items: Any, inside_repeat: bool) -> Optional[str]:
     return None
 
 
+def _unbounded(op, av) -> bool:
+    return op in _REPEATS and (av[1] == _sre.MAXREPEAT or av[1] > LONG_REPEAT)
+
+
+def _in_set(item, char: str) -> bool:
+    """Whether the one-character item (a literal, ., or a [set]) of a repeat can match char,
+    ignoring case as wafmap matches. Anything more complex counts as matching everything."""
+    op, av = item
+    candidates = {char, char.lower(), char.upper()}
+    if op == _sre.LITERAL:
+        return chr(av) in candidates or chr(av).lower() in candidates
+    if op == _sre.IN:
+        negate = any(o == _sre.NEGATE for o, _ in av)
+        hit = False
+        for o, a in av:
+            if o == _sre.LITERAL:
+                hit |= any(c == chr(a) or c == chr(a).lower() or c == chr(a).upper() for c in candidates)
+            elif o == _sre.RANGE:
+                hit |= any(a[0] <= ord(c) <= a[1] for c in candidates)
+            elif o == _sre.CATEGORY:
+                pattern = _CATEGORIES.get(str(a))
+                hit |= pattern is None or any(re.fullmatch(pattern, c) for c in candidates)
+            elif o != _sre.NEGATE:
+                hit = True
+        return hit != negate if negate else hit
+    return True
+
+
+def _sequence_problem(items, anchored: bool) -> Optional[str]:
+    """Rules for one run of the pattern (groups that aren't repeated are read inline), so that
+    re.search stays close to linear: no unbounded repeat is of . or a negated set; each one
+    comes right after a ^ at the start, or a character it can't match (so two runs of it can't
+    overlap); and between two unbounded repeats there is a literal the first one can't match."""
+    flat = []
+
+    def inline(seq):
+        for op, av in seq:
+            if op == _sre.SUBPATTERN:
+                inline(av[-1])
+            else:
+                flat.append((op, av))
+    inline(items)
+    previous = None  # the item of the last unbounded repeat with no separator since
+    consumed = False
+    last = None  # the element just before the current one
+
+    def fence(element, item) -> bool:
+        if element is None:
+            return False
+        op, av = element
+        if op == _sre.LITERAL:
+            return not _in_set(item, chr(av))
+        if op == _sre.BRANCH:
+            return all(branch and (branch[-1][0] == _sre.AT or fence(branch[-1], item)) for branch in av[1])
+        return False
+    for op, av in flat:
+        if op == _sre.AT:
+            anchored = anchored or (not consumed and av in (_sre.AT_BEGINNING, _sre.AT_BEGINNING_STRING))
+            continue
+        if op == _sre.BRANCH:
+            for branch in av[1]:
+                problem = _sequence_problem(branch, anchored and not consumed)
+                if problem:
+                    return problem
+            consumed = True
+            last = (op, av)
+            continue
+        if _unbounded(op, av):
+            sub = list(av[2])
+            if any(o in (_sre.ANY, _sre.NOT_LITERAL) or (o == _sre.IN and any(x == _sre.NEGATE for x, _ in a))
+                   for o, a in sub):
+                return "repeats . or a negated [^...] set without limit; list the characters it may match"
+            if not consumed and not anchored:
+                return "starts with a repetition; start with fixed text or anchor it with ^"
+            if consumed and not fence(last, sub[0] if len(sub) == 1 else (_sre.ANY, None)):
+                return "has a repetition right after text it can match itself, which can take very long on " \
+                       "some input; put a character before it that it can't match"
+            if previous is not None:
+                return "has two repetitions that can match the same text one after the other, which can " \
+                       "take very long on some input; put a character between them that the first can't match"
+            previous = sub[0] if len(sub) == 1 else (_sre.ANY, None)
+        elif op == _sre.LITERAL:
+            if previous is not None and not _in_set(previous, chr(av)):
+                previous = None
+        consumed = True
+        last = (op, av)
+    return None
+
+
 def regex_problem(text: Any) -> Optional[str]:
     """Why a detection plugin's regular expression is refused, or None when it is safe to run."""
     text = str(text)
     if len(text) > MAX_REGEX_CHARS:
         return f"is longer than {MAX_REGEX_CHARS} characters"
+    if _sre_parse is None:  # pragma: no cover
+        return "can't be checked by this version of Python, so it is refused"
     try:
         re.compile(text)
         parsed = _sre_parse.parse(text)
     except (re.error, RecursionError, OverflowError, ValueError) as exc:
         return f"isn't a valid regular expression ({exc}); it never matches"
     try:
-        return _regex_shape(parsed, False)
+        if any(op in (_sre.ASSERT, _sre.ASSERT_NOT) for op, _ in _walk(parsed)):
+            return "uses a lookahead or lookbehind; match the text directly"
+        return _regex_shape(parsed, False) or _sequence_problem(parsed, False)
     except RecursionError:
         return "is nested too deeply"
+
+
+def _walk(items):
+    for op, av in items:
+        yield op, av
+        if op in _REPEATS:
+            yield from _walk(av[2])
+        elif op == _sre.SUBPATTERN:
+            yield from _walk(av[-1])
+        elif op == _sre.BRANCH:
+            for branch in av[1]:
+                yield from _walk(branch)
+        elif op in (_sre.ASSERT, _sre.ASSERT_NOT):
+            yield from _walk(av[1])
+        elif op == getattr(_sre, "ATOMIC_GROUP", None):
+            yield from _walk(av)
+
+
+def name_key(name: Any) -> str:
+    """How plugin names are compared everywhere (clashes, --only): letters and digits only, after
+    Unicode compatibility folding and case folding, so "XSS", "xss", "X_S_S" and a fullwidth or
+    long-s spelling are one name."""
+    folded = unicodedata.normalize("NFKC", str(name)).casefold()
+    return "".join(c for c in folded if c.isascii() and c.isalnum())
+
+
+PRINTABLE_NAME = re.compile(r"[\x20-\x7e]{1,64}")
+
+
+def has_regex(plugin: dict) -> bool:
+    """Whether a detection plugin uses any regular expression."""
+    block = plugin.get("block_page") if isinstance(plugin.get("block_page"), dict) else {}
+    patterns = [p for key in (plugin.get("patterns"), block.get("headers")) if isinstance(key, list) for p in key]
+    return bool(block.get("body_regex")) or any(isinstance(p, dict) and "regex" in p for p in patterns)
 
 
 def ip_range_problem(value: Any) -> Optional[str]:

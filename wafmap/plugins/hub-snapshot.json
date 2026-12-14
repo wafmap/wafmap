@@ -1,6 +1,6 @@
 {
   "hub": "https://github.com/wafmap/wafmap-hub",
-  "hub_commit": "42d1bc2787d78ca82eb093815560e56669671acd",
+  "hub_commit": "5b7a3eb3e150b4b1fee295e882616bffbcb8d688",
   "files": {
     "attacks/auth-attack.yaml": "e8b9bad645e76649fecef6999d0df4b85e66515ca56684c4d3f85f54ad8897cf",
     "attacks/command-execution.yaml": "f9ed1471d59edc0f398b302d866c6efe1afde3b58c350fe1547ce3642c81fc95",

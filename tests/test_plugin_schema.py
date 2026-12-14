@@ -247,7 +247,17 @@ def test_metadata_must_match_whole_values_and_payload_ids_must_be_usable():
 @pytest.mark.parametrize("regex, problem", [
     ("^cache-[a-z0-9]+-[a-z]{3}", None),
     ("(^|,)\\s*1\\.1 google\\s*(,|$)", None),
-    ("(?:ab)+", None),
+    ("^(?:ab)+", None),
+    ("Reference #\\d+\\.[0-9a-f]+\\.\\d{10}\\.[0-9a-f]+", None),
+    # shapes the 1.2.0 review found slow despite the first rules
+    (".*.*=", "repeats . or a negated"),
+    ("(?s).*\\x00", "repeats . or a negated"),
+    ("[^x]+y", "repeats . or a negated"),
+    ("\\d+\\d+\\d+\\d+x", "starts with a repetition"),
+    ("(?=.*x)(?=.*y)", "lookahead or lookbehind"),
+    ("a[a-z]+b", "right after text it can match"),
+    ("x\\w+a\\w+=", "right after text it can match"),
+    ("a\\d{0,5000}\\d{0,5000}x", "right after text it can match"),
     ("(a+)+$", "repeats inside a repetition"),
     ("(a*)*", "repeats inside a repetition"),
     ("(?:\\d{2})+", "repeats inside a repetition"),
@@ -278,3 +288,38 @@ def test_detection_plugins_with_unsafe_signals_fail_validation():
     fields = {f["field"] for f in ps.check_plugin(plugin) if f["level"] == "error"}
     assert {"patterns[0].regex", "block_page.body_regex[0]", "ip_ranges[0]"} <= fields
     assert ps.detection_load_problem({"name": "X", "cookies": ["c"] * 101}) == "cookies has more than 100 entries"
+
+
+def test_accepted_regexes_stay_fast_on_hostile_input():
+    """Every pattern the rules accept, from a pile of random ones, runs in well under a second on
+    the most text wafmap ever gives a regex (the 1.2.0 review found several that took minutes)."""
+    import random
+    import re
+    import time
+
+    random.seed(7)
+    atoms = ["a", "b", "x", "-", "\\.", "#", "\\d+", "\\w+", "[a-z]+", "[0-9a-f]+", "\\s*", "\\d{2}", "-?",
+             "(a|b)", "^", "$", ".{0,9}"]
+    texts = ["a" * ps.MAX_REGEX_BODY, "1" * ps.MAX_REGEX_BODY, "a1" * (ps.MAX_REGEX_BODY // 2),
+             "a-" * (ps.MAX_REGEX_BODY // 2), " " * ps.MAX_REGEX_BODY, "#1" * (ps.MAX_REGEX_BODY // 2)]
+    slowest = 0.0
+    for _ in range(800):
+        pattern = "".join(random.choice(atoms) for _ in range(random.randint(2, 6)))
+        if ps.regex_problem(pattern):
+            continue
+        for text in texts:
+            start = time.perf_counter()
+            re.search(pattern, text, re.IGNORECASE)
+            slowest = max(slowest, time.perf_counter() - start)
+    assert slowest < 0.25
+
+
+@pytest.mark.parametrize("a, b", [("XSS", "xss"), ("SQL_Injection", "sql-injection"), ("XSS", "XſS"),
+                                  ("Akamai", "Akamai​"), ("Akamai", "Ａkamai")])
+def test_names_compare_on_folded_letters_and_digits(a, b):
+    assert ps.name_key(a) == ps.name_key(b)
+
+
+def test_two_repeats_need_a_separator_the_first_cant_match():
+    assert "two repetitions" in ps.regex_problem("#\\w+a\\d+")  # a: a separator \\w+ can match
+    assert ps.regex_problem("^s\\d+\\.\\d+,vs\\d+") is None
