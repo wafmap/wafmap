@@ -213,7 +213,7 @@ The [methodology note](https://github.com/wafmap/wafmap/blob/main/docs/METHODOLO
 wafmap-gui
 ```
 
-It opens in your browser at `http://127.0.0.1:8000` (or the next free port, up to 8050; pick one with `--port`) and runs the same three commands. Long runs show their progress and can be stopped, and every result can be saved as HTML or JSON. It only listens on your own machine. The terminal prints its address and any errors or warnings; add `-v` to log every request. Signature and rate-limit runs need the authorisation box ticked each time; start it with `wafmap-gui --yes` to keep those boxes ticked between runs (the same as `-y` on the command line).
+It opens in your browser at `http://127.0.0.1:8000` (or the next free port, up to 8050; pick one with `--port`) and runs the same three commands. The address it opens and prints ends in `?token=…`: that access token is the login, so other programs on your computer can't use the web interface. It changes each time wafmap-gui starts. If you open the page later, use the address printed in the terminal. `--no-token` turns the token off. Long runs show their progress and can be stopped, and every result can be saved as HTML or JSON. It only listens on your own machine. The terminal prints its address and any errors or warnings; add `-v` to log every request. Signature and rate-limit runs need the authorisation box ticked each time; start it with `wafmap-gui --yes` to keep those boxes ticked between runs (the same as `-y` on the command line).
 
 ## Writing plugins
 

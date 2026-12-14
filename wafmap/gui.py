@@ -1286,6 +1286,12 @@ class Job:
         return out
 
 
+MISSING_TOKEN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>wafmap</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="font-family:system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;line-height:1.5">
+<h1 style="font-size:1.3rem">This address needs the access token</h1>
+<p>Open the address wafmap printed when it started, including the <code>?token=</code> part. The token is the
+login, and it changes each time wafmap-gui starts.</p></body></html>"""
 DESKTOP_PROTOCOL = 1  # The --desktop ready line and /api/health report it; raise it only for a breaking change.
 DESKTOP_TOKEN = re.compile(r"[A-Za-z0-9_-]{32,256}")  # URL- and cookie-safe, at least 128 bits of hex.
 
@@ -1357,6 +1363,8 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
         if response.status_code >= 400:
             body = response.get_json(silent=True) if response.is_json else None
             reason = body.get("error") if isinstance(body, dict) and body.get("error") else f"HTTP {response.status_code}"
+            if response.status_code == 401:
+                reason = "no access token, or the wrong one"
             log_problem("error" if response.status_code >= 500 else "warning",
                         f"{request.method} {request.path} ({response.status_code}): {reason}")
         return response
@@ -1379,8 +1387,11 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
                 response.set_cookie(token_cookie, token, httponly=True, samesite=cookie_samesite, path="/")
                 return response
             if not hmac.compare_digest(request.cookies.get(token_cookie, ""), token):
-                return jsonify({"error": "Open the address wafmap printed when it started: "
-                                         "it includes the access token."}), 401
+                message = "Open the address wafmap printed when it started: it includes the access token."
+                if request.method == "GET" and not request.path.startswith("/api/"):
+                    # A bookmark or an old address: say what to do instead of showing raw JSON.
+                    return Response(MISSING_TOKEN_PAGE, status=401, mimetype="text/html")
+                return jsonify({"error": message}), 401
         return None
 
     @app.after_request
@@ -1620,12 +1631,15 @@ def main(argv: Optional[List[str]] = None) -> None:
                         help=f"Bind port. Default: {DEFAULT_PORT}, or the next free port up to {LAST_PORT}.")
     parser.add_argument("--no-browser", action="store_true", help="Don't open the web UI in a browser.")
     parser.add_argument("--allow-remote", action="store_true",
-                        help="Allow a --host that other machines can reach. The web UI has no login: anyone "
-                             "who can reach it can send attack payloads and load from this machine.")
+                        help="Allow a --host that other machines can reach. Anyone who has the printed address "
+                             "(with its token) can send attack payloads and load from this machine.")
     parser.add_argument("--container", action="store_true",
                         help="For running in a container (the Docker image uses it): listen on every interface "
                              "inside the container, but still only answer requests addressed to localhost. "
                              "Publish the port on 127.0.0.1 only.")
+    parser.add_argument("--no-token", action="store_true",
+                        help="Don't require the access token in the printed address (how wafmap-gui worked before "
+                             "1.3.0). Any program on this computer can then drive the web UI.")
     parser.add_argument("--desktop", action="store_true",
                         help="For an app that shows the web UI in its own window: read the access token from the "
                              "first line of stdin, listen on 127.0.0.1 on a free port (or --port), print one JSON "
@@ -1640,6 +1654,8 @@ def main(argv: Optional[List[str]] = None) -> None:
     args = parser.parse_args(argv)
 
     token: Optional[str] = None
+    if args.no_token and (args.container or args.desktop):
+        sys.exit("--container and --desktop always use an access token; leave out --no-token.")
     if args.desktop:
         clash = [flag for flag, given in (("--container", args.container), ("--host", args.host is not None),
                                           ("--allow-remote", args.allow_remote)) if given]
@@ -1677,7 +1693,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     if not local and not args.allow_remote:
         sys.exit(f"Refusing to listen on {args.host}: anyone who can reach it could use this machine to send "
                  "attack payloads and load. Use 127.0.0.1, or add --allow-remote if you mean it.")
-    if args.container:
+    if not args.desktop and not args.no_token:
+        # The token is the login (DK3): without it any program on this computer could drive the web UI.
+        # Browsers can't, even without it: the host and Origin checks stop them.
         token = secrets.token_urlsafe(24)
     app = create_app(allow_any_host=not local and args.allow_remote, token=token, assume_yes=args.yes,
                      cookie_samesite="Lax" if args.desktop else "Strict")
@@ -1704,11 +1722,17 @@ def main(argv: Optional[List[str]] = None) -> None:
         print(f"wafmap web UI running in the container on port {port}. If you published it with "
               f"-p 127.0.0.1:{port}:{port}, open http://127.0.0.1:{port}/?token={token} "
               "(the token is the login). Press Ctrl+C to stop.", flush=True)
+    elif token:
+        url = f"{url}/?token={token}"
+        print(f"wafmap web UI running at {url}{note}\nThat address includes the access token, which is the login: "
+              "open it as printed. Press Ctrl+C to stop.", flush=True)
     else:
-        print(f"wafmap web UI running at {url}{note}. Press Ctrl+C to stop.", flush=True)
+        print(f"wafmap web UI running at {url}{note} with no access token. Press Ctrl+C to stop.", flush=True)
     if not local:
-        print(f"Warning: the web UI is reachable on {args.host} and has no login. Anyone who can reach it "
-              "can send attack payloads and load from this machine.", file=sys.stderr, flush=True)
+        login = ("Anyone who gets the address with its token" if token
+                 else "It has no login: anyone who can reach it")
+        print(f"Warning: the web UI is reachable on {args.host}. {login} can send attack payloads and load "
+              "from this machine.", file=sys.stderr, flush=True)
     if not args.no_browser:
         try:
             webbrowser.open(url)

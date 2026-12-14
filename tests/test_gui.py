@@ -191,8 +191,10 @@ def test_gui_uses_next_free_port_and_opens_browser(monkeypatch, capsys):
 
     gui.main([])
 
-    assert opened == ["http://127.0.0.1:8002"]
-    assert "running at http://127.0.0.1:8002 (port 8000 was in use)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    token = re.search(r"\?token=([A-Za-z0-9_-]{32})", out).group(1)
+    assert opened == [f"http://127.0.0.1:8002/?token={token}"]  # the browser gets the token too
+    assert f"running at http://127.0.0.1:8002/?token={token} (port 8000 was in use)" in out
 
 
 def test_gui_default_port_is_8000_and_no_browser_flag(monkeypatch, capsys):
@@ -206,7 +208,7 @@ def test_gui_default_port_is_8000_and_no_browser_flag(monkeypatch, capsys):
     gui.main(["--no-browser"])
 
     assert opened == []
-    assert "running at http://127.0.0.1:8000. Press Ctrl+C" in capsys.readouterr().out
+    assert re.search(r"running at http://127\.0\.0\.1:8000/\?token=[A-Za-z0-9_-]{32}\n", capsys.readouterr().out)
 
 
 def test_gui_exits_clearly_when_no_port_is_free(monkeypatch):
@@ -387,9 +389,14 @@ def test_gui_main_warns_with_allow_remote(monkeypatch, capsys):
     monkeypatch.setattr(gui, "_bind_server", lambda app, host, ports, verbose=False: (seen.setdefault("app", app), Server())[1:] + (8000,))
     gui.main(["--host", "0.0.0.0", "--allow-remote", "--no-browser"])
 
-    assert "reachable on 0.0.0.0 and has no login" in capsys.readouterr().err
+    out, err = capsys.readouterr()
+    assert "reachable on 0.0.0.0. Anyone who gets the address with its token" in err
+    token = re.search(r"\?token=([A-Za-z0-9_-]+)", out).group(1)
     client = seen["app"].test_client()
-    assert client.get("/api/health", headers={"Host": "192.168.1.20:8000"}).status_code == 200
+    remote = {"Host": "192.168.1.20:8000"}
+    assert client.get("/api/health", headers=remote).status_code == 401  # reachable, but not without the token
+    assert client.get(f"/?token={token}", headers=remote).status_code == 302
+    assert client.get("/api/health", headers=remote).status_code == 200
 
 
 
@@ -773,7 +780,7 @@ def test_gui_yes_keeps_the_authorisation_boxes_ticked(monkeypatch, flag):
 
     seen = {}
     monkeypatch.setattr(gui, "_bind_server", lambda app, host, ports, verbose=False: (seen.setdefault("app", app), Server())[1:] + (8000,))
-    gui.main([flag, "--no-browser"])
+    gui.main([flag, "--no-browser", "--no-token"])
 
     client = seen["app"].test_client()
     page = client.get("/", headers={"Host": "127.0.0.1:8000"}).get_data(as_text=True)
@@ -944,3 +951,54 @@ def test_gui_desktop_end_to_end_as_an_app_starts_it(tmp_path):
         engine.wait(timeout=10)
         for pipe in (engine.stdout, engine.stderr):
             pipe.close()
+
+
+
+def _capture_app(monkeypatch):
+    class Server:
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            pass
+
+    seen = {}
+    monkeypatch.setattr(gui, "_bind_server", lambda app, host, ports, verbose=False: (seen.setdefault("app", app), Server())[1:] + (8000,))
+    return seen
+
+
+def test_gui_requires_the_printed_token_by_default(monkeypatch, capsys):
+    """DK3: the standalone web UI needs the token, so other programs on the computer can't drive it."""
+    seen = _capture_app(monkeypatch)
+    gui.main(["--no-browser"])
+    token = re.search(r"\?token=([A-Za-z0-9_-]+)", capsys.readouterr().out).group(1)
+
+    client = seen["app"].test_client()
+    local = {"Host": "127.0.0.1:8000"}
+    assert client.get("/api/health", headers=local).status_code == 401
+    page = client.get("/", headers=local)  # a bookmark without the token: a page that says what to do
+    assert page.status_code == 401 and page.mimetype == "text/html"
+    assert "needs the access token" in page.get_data(as_text=True)
+    assert client.post("/api/discover", json={"url": "https://example.com"}, headers=local).is_json
+    first = client.get(f"/?token={token}", headers=local)
+    assert first.status_code == 302 and "SameSite=Strict" in first.headers["Set-Cookie"]
+    assert client.get("/api/health", headers=local).status_code == 200
+    assert "no access token, or the wrong one" in capsys.readouterr().err
+
+
+def test_gui_no_token_keeps_the_old_behaviour(monkeypatch, capsys):
+    seen = _capture_app(monkeypatch)
+    gui.main(["--no-browser", "--no-token"])
+    out = capsys.readouterr().out
+    assert "running at http://127.0.0.1:8000 with no access token" in out and "token=" not in out
+    assert seen["app"].test_client().get("/api/health", headers={"Host": "127.0.0.1:8000"}).status_code == 200
+
+    for other in ("--container", "--desktop"):
+        with pytest.raises(SystemExit, match="always use an access token; leave out --no-token"):
+            gui.main([other, "--no-token"])
+
+
+def test_gui_no_token_with_allow_remote_warns_there_is_no_login(monkeypatch, capsys):
+    _capture_app(monkeypatch)
+    gui.main(["--host", "0.0.0.0", "--allow-remote", "--no-browser", "--no-token"])
+    assert "It has no login: anyone who can reach it" in capsys.readouterr().err
