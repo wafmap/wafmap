@@ -43,6 +43,7 @@ counts as ERROR. Plugins can't set Host or the headers that frame a request.
 This module prints nothing.
 """
 
+import re
 import time
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -164,7 +165,7 @@ def _normalize_statuses(values: Any) -> Set[int]:
     for value in values if isinstance(values, list) else []:
         if isinstance(value, int):
             statuses.add(value)
-        elif isinstance(value, str) and value.isdigit():
+        elif isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}", value):  # not "²", which int() rejects
             statuses.add(int(value))
     return statuses
 
@@ -343,11 +344,12 @@ def classify_no_response(exc: Exception, timeout: int) -> dict:
     return {"status": ERROR, "reason": _no_response_reason(exc, timeout), "vendor": None, "reached_app": False}
 
 
-def recheck_site(session, url: str, placement: str, timeout: int) -> Optional[str]:
+def recheck_site(session, url: str, placement: str, timeout: int, normal_status: Optional[int] = None) -> Optional[str]:
     """
     After a dropped payload, send the harmless normal request again: the placement's own
     for an extra placement (form, JSON, cookie, Referer), otherwise the query string one.
     None if the site answered it (the drop was the payload's); else why the site looks down.
+    A server error counts as down only when the normal request at the start didn't get one.
     """
     try:
         if placement in PLACEMENTS and placement != "query":
@@ -356,7 +358,7 @@ def recheck_site(session, url: str, placement: str, timeout: int) -> Optional[st
             resp = session.get(url, params={DEFAULT_PARAM: BASELINE_VALUE}, timeout=timeout)
     except requests.RequestException as exc:
         return f"no response, and the normal request sent after it got none either ({_no_response_reason(exc, timeout)})"
-    if 500 <= resp.status_code < 600:
+    if 500 <= resp.status_code < 600 and not (normal_status and 500 <= normal_status < 600):
         return f"no response, and the normal request sent after it got HTTP {resp.status_code}"
     return None
 
@@ -482,7 +484,7 @@ def retry_after(resp) -> Optional[float]:
     value = str((getattr(resp, "headers", None) or {}).get("Retry-After", "")).strip()
     if not value:
         return None
-    if value.isdigit():
+    if re.fullmatch(r"[0-9]{1,9}", value):  # ASCII only: the site controls this header
         return float(value)
     try:
         when = parsedate_to_datetime(value)
@@ -640,7 +642,8 @@ def _send_payloads(session, url, plugins, timeout, placements, baseline, result,
                 verdict = classify_no_response(exc, timeout)
                 code = "ERR"
                 if verdict.get("dropped"):
-                    down = recheck_site(session, url, placement, timeout)
+                    down = recheck_site(session, url, placement, timeout,
+                                        normal_status.get(placement, baseline["status_code"]))
                     if down:
                         verdict = {"status": ERROR, "reason": f"site stopped responding: {down}",
                                    "vendor": None, "reached_app": False, "site_down": True}
@@ -727,16 +730,22 @@ def summarize(rows: List[dict], planned: Optional[int] = None) -> dict:
 
 
 def _by_placement(rows: List[dict]) -> Dict[str, dict]:
-    """Blocked and got-through counts per placement, in placement_order()."""
+    """
+    Blocked and got-through counts per placement, in placement_order(). `blocked` and
+    `blocked_pct` count dropped connections, as in 1.0; `confirmed` and `confirmed_pct` don't.
+    """
     out: Dict[str, dict] = {}
     for row in rows:
-        entry = out.setdefault(row.get("placement", "query"), {"blocked": 0, "passed": 0, "other": 0})
+        entry = out.setdefault(row.get("placement", "query"), {"blocked": 0, "passed": 0, "other": 0, "confirmed": 0})
         key = {BLOCKED: "blocked", PASSED: "passed"}.get(row["status"], "other")
         entry[key] += 1
+        if row["status"] == BLOCKED and not row.get("dropped"):
+            entry["confirmed"] += 1
     for entry in out.values():
         usable = entry["blocked"] + entry["passed"]
         entry["usable"] = usable
         entry["blocked_pct"] = round(entry["blocked"] / usable * 100, 1) if usable else None
+        entry["confirmed_pct"] = round(entry["confirmed"] / usable * 100, 1) if usable else None
     return dict(sorted(out.items(), key=lambda item: placement_order(item[0])))
 
 
@@ -773,12 +782,27 @@ def shown_coverage(summary: dict) -> Tuple[Optional[str], str]:
     return level, (COVERAGE_MEANING[level] if level else "")
 
 
+def placement_share(entry: dict) -> Tuple[Optional[float], str]:
+    """(share to show, "X of Y" text) for one by_placement entry: confirmed blocks, as the headline uses."""
+    blocked, usable = entry.get("blocked", 0), entry.get("usable", 0)
+    if "confirmed_pct" not in entry:  # an export from 1.0.x
+        return entry.get("blocked_pct"), f"{blocked} of {usable}"
+    possibly = blocked - entry.get("confirmed", 0)
+    return entry["confirmed_pct"], (f"{entry.get('confirmed', 0)} of {usable}"
+                                    + (f" (+{possibly} possibly)" if possibly else ""))
+
+
 def dropped_note(summary: dict) -> str:
     """The sentence about dropped connections, or "" when there were none."""
     dropped = summary.get("dropped") or 0
     if not dropped:
         return ""
     one = dropped == 1
+    if "confirmed_blocked" not in summary:
+        # An export from 1.0.0, which counted every drop as blocked and never checked the site afterwards.
+        return (f"{dropped} of the blocked payloads got no response: the connection was closed or reset. "
+                "Some WAFs and IPSes block this way, but a site that is down does too. This report comes from "
+                f"wafmap 1.0.0, which didn't check the site afterwards, so coverage counts {'it' if one else 'them'}.")
     return (f"{dropped} of the blocked payloads got no response: the connection was closed or reset, while the site "
             "still answered a normal request. Some WAFs and IPSes block this way, so "
             f"{'it counts' if one else 'they count'} as possibly blocked, not confirmed, and coverage leaves "

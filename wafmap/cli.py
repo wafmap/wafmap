@@ -208,7 +208,7 @@ def _status_sort_key(status: str) -> int:
 def _http_code_sort_key(http_code: Any) -> int:
     if isinstance(http_code, int):
         return http_code
-    if isinstance(http_code, str) and http_code.isdigit():
+    if isinstance(http_code, str) and re.fullmatch(r"[0-9]{1,9}", http_code):
         return int(http_code)
     return 999
 
@@ -797,10 +797,10 @@ def _print_by_placement(summary: dict, skipped: dict, placements: List[str]) -> 
     ui.heading("By placement")
     body = []
     for placement, entry in by.items():
-        pct = entry["blocked_pct"]
+        pct, count = sigtest.placement_share(entry)
         share = (click.style(f"{pct:g}%", fg=ui.DEFENSE if pct >= 80 else ui.CAUTION if pct >= 50 else ui.THROUGH)
                  if pct is not None else ui.dim("no answers"))
-        body.append([sigtest.placement_name(placement), f"{entry['blocked']} of {entry['usable']}", share])
+        body.append([sigtest.placement_name(placement), count, share])
     for placement, reason in skipped.items():
         body.append([sigtest.placement_name(placement), ui.dim("skipped"), ui.dim(reason)])
     ui.table(["Sent in", "Blocked", "Share"], body)
@@ -1125,7 +1125,7 @@ def rate_limit(
 
 
 def _status_order(code: str) -> int:
-    return int(code) if code.isdigit() else 10_000
+    return int(code) if re.fullmatch(r"[0-9]{1,9}", code) else 10_000
 
 
 def _status_counts(statuses: dict) -> str:
@@ -1271,9 +1271,13 @@ def plugins_validate(paths, strict: bool) -> None:
     loaded = []
     for path in files:
         plugin, problem = _read_plugin(path)
-        found = [plugin_schema.finding(plugin_schema.ERROR, "", problem)] if problem else \
-            plugin_schema.check_plugin(plugin, strict=strict)
-        too_new = plugin_schema.compatibility(plugin, __version__) if plugin is not None else None
+        try:
+            found = [plugin_schema.finding(plugin_schema.ERROR, "", problem)] if problem else \
+                plugin_schema.check_plugin(plugin, strict=strict)
+            too_new = plugin_schema.compatibility(plugin, __version__) if plugin is not None else None
+        except (ValueError, TypeError, RecursionError) as exc:
+            plugin, too_new = None, None
+            found = [plugin_schema.finding(plugin_schema.ERROR, "", f"can't be checked ({type(exc).__name__})")]
         if too_new and "needs wafmap" in too_new:
             found.append(plugin_schema.finding(plugin_schema.WARNING, "min_wafmap_version",
                                                f"this wafmap would skip the plugin: {too_new}"))

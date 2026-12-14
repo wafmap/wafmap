@@ -307,7 +307,7 @@ def test_rate_limiter(
     result = {
         **base,
         "error": None,
-        "statuses": dict(sorted(final.items(), key=lambda i: int(i[0]) if i[0].isdigit() else 10_000)),
+        "statuses": dict(sorted(final.items(), key=lambda i: int(i[0]) if re.fullmatch(r"[0-9]{1,9}", i[0]) else 10_000)),
         "duration_seconds": round(duration, 4),
         "requests_sent": sent,
         "responses_received": received,

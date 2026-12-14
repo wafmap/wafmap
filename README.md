@@ -283,7 +283,7 @@ tags: [injection]
 
 A plugin that needs a newer wafmap, or a newer `schema_version`, is skipped with a warning. Malformed metadata is ignored with a warning and the plugin still runs. Fields wafmap doesn't know are allowed. Results and JSON exports carry each plugin's `id` and `version`.
 
-Plugins you don't want to share can stay in a folder of your own: load it with `--plugins DIR`. wafmap loads every `.yaml` file in it and its subfolders (not hidden ones). A file that isn't valid YAML, isn't a plugin or is larger than 256 KB is skipped with a warning, and the rest still load.
+Plugins you don't want to share can stay in a folder of your own: load it with `--plugins DIR`. wafmap loads every `.yaml` file in it and its subfolders (not hidden ones). A file that isn't valid YAML, isn't a plugin, is larger than 256 KB or is too unusual to handle safely (nested more than 40 levels deep, or holding a number too long to use) is skipped with a warning, and the rest still load.
 
 wafmap publishes a CVE test string only when it triggers the WAF rule without exploiting anything, and either a vendor published it as a test request or it was verified in a lab ([methodology](https://github.com/wafmap/wafmap/blob/main/docs/METHODOLOGY.md#which-cve-test-content-wafmap-publishes)). Recently disclosed CVEs that are still being exploited therefore wait: a string a WAF would block for them is often close to a working exploit. Such a CVE is added once a test request like that exists, or once it is old, patched and its test strings are widely published, as with Log4Shell. Until then, [check your WAF's own rules](#checking-coverage-for-recent-cves).
 

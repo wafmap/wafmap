@@ -42,14 +42,21 @@ def _read_plugin(path: str):
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         return None, "not valid YAML" + (f" (line {mark.line + 1})" if mark else "")
+    except (RecursionError, MemoryError):
+        return None, "nested too deeply to read"
     except UnicodeDecodeError:
         return None, "not UTF-8 text"
+    except ValueError as exc:  # e.g. a YAML value Python can't hold
+        return None, f"has a value wafmap can't read ({type(exc).__name__})"
     except OSError as exc:
         return None, f"can't be read ({exc.strerror or type(exc).__name__})"
     if data is None:
         return None, "empty"
     if not isinstance(data, dict):
         return None, "not a plugin (the file must be a YAML mapping of fields)"
+    problem = plugin_schema.structure_problem(data)
+    if problem:
+        return None, problem
     return data, None
 
 
@@ -64,15 +71,21 @@ def load_plugins(plugin_dir, warnings: Optional[List[str]] = None):
             if file.endswith(".yaml") and not file.startswith("."):
                 plugin_path = os.path.join(root, file)
                 plugin_data, problem = _read_plugin(plugin_path)
-                if not problem:
-                    # A plugin written for a newer schema or a newer wafmap is skipped, not half-run.
-                    problem = plugin_schema.compatibility(plugin_data, _engine_version())
+                dropped: List[str] = []
+                try:
+                    if not problem:
+                        # A plugin written for a newer schema or a newer wafmap is skipped, not half-run.
+                        problem = plugin_schema.compatibility(plugin_data, _engine_version())
+                    if not problem:
+                        # Malformed optional metadata (id, version, ...) is dropped; the plugin still runs.
+                        plugin_data, dropped = plugin_schema.clean_metadata(plugin_data)
+                except (ValueError, TypeError, RecursionError) as exc:
+                    # One odd file must never stop the others from loading.
+                    problem = f"it can't be read as a plugin ({type(exc).__name__})"
                 if problem:
                     if warnings is not None:
                         warnings.append(f"Skipping plugin file {plugin_path}: {problem}.")
                     continue
-                # Malformed optional metadata (id, version, ...) is dropped; the plugin still runs.
-                plugin_data, dropped = plugin_schema.clean_metadata(plugin_data)
                 if warnings is not None:
                     warnings.extend(f"Plugin file {plugin_path}: {note}" for note in dropped)
                 plugins.append(plugin_data)

@@ -717,3 +717,40 @@ def test_a_1_0_summary_without_confirmed_figures_still_shows_its_coverage():
     old = {"usable": 4, "planned": 4, "passed": 0, "blocked": 4, "coverage": "HIGH", "dropped": 1}
     assert signature_tests.shown_coverage(old) == ("HIGH", "80% or more of the payloads were blocked")
     assert signature_tests.summary_headline(old) == ("All 4 payloads that got a response were blocked.", "defense")
+
+
+def test_a_site_whose_normal_request_already_gets_a_server_error_is_not_called_down():
+    # Some sites answer every request with 503; a drop there is still the payload's, as in 1.0.
+    site = _FlakySite(["drop"], normal=[503])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(3), site)
+    assert [row["status"] for row in run["rows"]] == ["BLOCKED"] * 3
+    assert all(row["basis"] == "dropped" for row in run["rows"]) and not run.get("stopped")
+
+
+def test_digit_like_characters_from_plugins_or_sites_are_ignored_not_crashed_on():
+    assert signature_tests._normalize_statuses(["²", "403", "9" * 5000, 406]) == {403, 406}
+    assert signature_tests.retry_after(_Answer(429, {"Retry-After": "²"})) is None
+    assert signature_tests.retry_after(_Answer(429, {"Retry-After": "9" * 5000})) is None
+
+
+def test_by_placement_shows_confirmed_blocks_as_the_headline_does():
+    rows = ([{"placement": "query", "status": "BLOCKED", "dropped": True}] * 5
+            + [{"placement": "form", "status": "BLOCKED"}] * 2 + [{"placement": "form", "status": "PASSED"}] * 3)
+    by = signature_tests._by_placement(rows)
+    assert (by["query"]["blocked_pct"], by["query"]["confirmed_pct"]) == (100.0, 0.0)  # 1.0 field unchanged
+    assert signature_tests.placement_share(by["query"]) == (0.0, "0 of 5 (+5 possibly)")
+    assert signature_tests.placement_share(by["form"]) == (40.0, "2 of 5")
+    old = {"blocked": 3, "usable": 4, "blocked_pct": 75.0}  # an entry from a 1.0.x export
+    assert signature_tests.placement_share(old) == (75.0, "3 of 4")
+
+
+def test_an_export_from_1_0_0_is_rendered_without_made_up_confirmed_figures():
+    from wafmap.report import render_html_report
+
+    summary = {"total": 10, "planned": 10, "blocked": 10, "passed": 0, "errors": 0, "rate_limited": 0, "reached_app": 0,
+               "dropped": 3, "usable": 10, "blocked_pct": 100.0, "passed_pct": 0.0, "coverage": "HIGH"}
+    out = render_html_report({"command": "signatures", "target": "https://example.test/",
+                              "timestamp": "2026-01-01T00:00:00", "summary": summary,
+                              "baseline": {"status_code": 200}, "results": []})
+    assert "0 confirmed" not in out
+    assert "comes from wafmap 1.0.0" in out

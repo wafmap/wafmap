@@ -743,9 +743,13 @@ HTML_PAGE = r"""<!doctype html>
       const placeTable = ((data.placements || []).length > 1 && by.length) || skipped.length
         ? '<div><h3 style="margin:0 0 8px;font-size:.95rem">By placement</h3><div class="table-wrap"><table class="cards"><thead><tr><th>Sent in</th><th>Blocked</th><th>Share</th></tr></thead><tbody>' +
           by.map(([p, e]) => {
-            const share = e.blocked_pct == null ? '<span class="muted">no answers</span>'
-              : '<span class="' + (e.blocked_pct >= 80 ? "k-defense" : e.blocked_pct >= 50 ? "is-unknown" : "k-through") + '">' + esc(e.blocked_pct) + "%</span>";
-            return "<tr><td>" + esc(placeName(p)) + "</td><td>" + esc(e.blocked) + " of " + esc(e.usable) + "</td><td>" + share + "</td></tr>";
+            // Confirmed blocks, as the headline uses; dropped connections are shown as possible.
+            const pct = e.confirmed_pct === undefined ? e.blocked_pct : e.confirmed_pct;
+            const possibly = e.confirmed === undefined ? 0 : e.blocked - e.confirmed;
+            const count = (e.confirmed === undefined ? e.blocked : e.confirmed) + " of " + e.usable + (possibly ? " (+" + possibly + " possibly)" : "");
+            const share = pct == null ? '<span class="muted">no answers</span>'
+              : '<span class="' + (pct >= 80 ? "k-defense" : pct >= 50 ? "is-unknown" : "k-through") + '">' + esc(pct) + "%</span>";
+            return "<tr><td>" + esc(placeName(p)) + "</td><td>" + esc(count) + "</td><td>" + share + "</td></tr>";
           }).join("") +
           skipped.map(([p, why]) => "<tr><td>" + esc(placeName(p)) + '</td><td class="muted">skipped</td><td class="muted">' + esc(why) + "</td></tr>").join("") +
           "</tbody></table></div></div>" : "";
@@ -971,7 +975,7 @@ def _status_sort_key(status: str) -> int:
 def _http_code_sort_key(http_code: Any) -> int:
     if isinstance(http_code, int):
         return http_code
-    if isinstance(http_code, str) and http_code.isdigit():
+    if isinstance(http_code, str) and re.fullmatch(r"[0-9]{1,9}", http_code):
         return int(http_code)
     return 999
 

@@ -39,7 +39,49 @@ SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
 SPDX_RE = re.compile(r"^\(?[A-Za-z0-9.+-]+\)?(?: (?:AND|OR|WITH) \(?[A-Za-z0-9.+-]+\)?)*$")
 TAG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
+REFERENCE_RE = re.compile(r"https://[^\s/]+\S*")
+# ASCII digits only: str.isdigit() also accepts characters like "²" that int() rejects.
+DIGITS_RE = re.compile(r"[0-9]{1,9}")
 MAX_AUTHOR = 64
+
+# Limits on a plugin file's structure. A real plugin is far inside them; past them, Python
+# itself fails (deep nesting, numbers too long to print), so the file is skipped instead.
+MAX_DEPTH = 40
+MAX_INT_BITS = 256
+MAX_VALUES = 100_000
+
+
+def structure_problem(data: Any) -> Optional[str]:
+    """Why a parsed plugin file is too unusual to handle safely, or None. Never recurses."""
+    stack, seen = [(data, 0)], 0
+    while stack:
+        value, depth = stack.pop()
+        seen += 1
+        if seen > MAX_VALUES:
+            return f"it has more than {MAX_VALUES:,} values"
+        if depth > MAX_DEPTH:
+            return f"it is nested more than {MAX_DEPTH} levels deep"
+        if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > MAX_INT_BITS:
+            return "it contains a number too long to use"
+        if isinstance(value, dict):
+            stack.extend((item, depth + 1) for pair in value.items() for item in pair)
+        elif isinstance(value, (list, tuple, set)):
+            stack.extend((item, depth + 1) for item in value)
+    return None
+
+
+def schema_number(value: Any) -> Optional[int]:
+    """The schema a plugin says it uses, as a number ("1", 1, "2.0" and 2.0 all count), else None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return int(value) if value.is_integer() and abs(value) < 1e9 else None
+    if isinstance(value, str):
+        match = re.fullmatch(r"\s*([0-9]{1,9})(?:\.[0-9]{1,9})?\s*", value)
+        return int(match.group(1)) if match else None
+    return None
 
 
 def finding(level: str, where: str, message: str) -> Dict[str, str]:
@@ -75,25 +117,26 @@ def _metadata_problem(key: str, value: Any) -> Optional[str]:
         if not isinstance(value, str) or not re.fullmatch(r"\d+", value.strip()):
             return 'must be a whole number in quotes, e.g. "1"'
     elif key == "id":
-        if not isinstance(value, str) or not ID_RE.match(value):
+        if not isinstance(value, str) or not ID_RE.fullmatch(value):
             return "must be 2-64 lowercase letters, digits or hyphens, starting with a letter or digit"
     elif key in ("version", "min_wafmap_version"):
-        if not isinstance(value, str) or not SEMVER_RE.match(value.strip()):
+        if not isinstance(value, str) or not SEMVER_RE.fullmatch(value.strip()):
             return 'must be a version like "1.2.0" (in quotes)'
     elif key == "author":
         if not _is_text(value) or len(value) > MAX_AUTHOR:
             return f"must be a name or GitHub handle of at most {MAX_AUTHOR} characters"
     elif key == "license":
-        if not isinstance(value, str) or not SPDX_RE.match(value.strip()):
+        if not isinstance(value, str) or not SPDX_RE.fullmatch(value.strip()):
             return 'must be an SPDX licence identifier, e.g. "Apache-2.0"'
     elif key == "references":
         if not isinstance(value, list) or not value:
             return "must be a list of https:// links"
-        bad = [str(v) for v in value if not (isinstance(v, str) and re.match(r"^https://[^\s/]+\S*$", v))]
+        bad = [v for v in value if not (isinstance(v, str) and REFERENCE_RE.fullmatch(v))]
         if bad:
-            return f"every reference must be an https:// link (not {bad[0]!r})"
+            shown = bad[0] if isinstance(bad[0], str) else f"a {type(bad[0]).__name__}"
+            return f"every reference must be an https:// link (not {shown[:80]!r})"
     elif key == "tags":
-        if not isinstance(value, list) or not all(isinstance(t, str) and TAG_RE.match(t) for t in value):
+        if not isinstance(value, list) or not all(isinstance(t, str) and TAG_RE.fullmatch(t) for t in value):
             return "must be a list of short lowercase words (letters, digits, hyphens; at most 32 characters)"
     return None
 
@@ -114,23 +157,26 @@ def clean_metadata(plugin: dict) -> Tuple[dict, List[str]]:
 
 
 def _version_tuple(text: Any) -> Optional[Tuple[int, int, int]]:
-    match = re.match(r"^\s*v?(\d+)\.(\d+)(?:\.(\d+))?", str(text or ""))
+    if not isinstance(text, str):
+        return None
+    match = re.match(r"\s*v?([0-9]+)\.([0-9]+)(?:\.([0-9]+))?", text)
     if not match:
         return None
-    return int(match.group(1)), int(match.group(2)), int(match.group(3) or 0)
+    # A part too long to be a real version still counts as a very new one (not as no version).
+    part = lambda digits: int(digits) if len(digits) <= 9 else 10 ** 9
+    return part(match.group(1)), part(match.group(2)), part(match.group(3) or "0")
 
 
 def compatibility(plugin: dict, engine_version: str) -> Optional[str]:
     """Why this wafmap can't load the plugin (a newer schema or a newer wafmap), else None."""
-    schema = plugin.get("schema_version")
-    if schema is not None and not isinstance(schema, bool) and str(schema).strip().isdigit():
-        if int(str(schema).strip()) > int(SCHEMA_VERSION):
-            return (f"it uses plugin schema {str(schema).strip()}, and this wafmap reads schema {SCHEMA_VERSION}; "
-                    "update wafmap to use it")
-    needed, have = _version_tuple(plugin.get("min_wafmap_version")), _version_tuple(engine_version)
-    if needed and have and needed > have and SEMVER_RE.match(str(plugin.get("min_wafmap_version")).strip()):
-        return (f"it needs wafmap {str(plugin['min_wafmap_version']).strip()} or later, and this is "
-                f"{engine_version}; update wafmap to use it")
+    schema = schema_number(plugin.get("schema_version"))
+    if schema is not None and schema > int(SCHEMA_VERSION):
+        return (f"it uses plugin schema {schema}, and this wafmap reads schema {SCHEMA_VERSION}; "
+                "update wafmap to use it")
+    wanted = plugin.get("min_wafmap_version")
+    needed, have = _version_tuple(wanted), _version_tuple(engine_version)
+    if needed and have and needed > have and SEMVER_RE.fullmatch(wanted.strip()):
+        return f"it needs wafmap {wanted.strip()} or later, and this is {engine_version}; update wafmap to use it"
     return None
 
 
@@ -229,7 +275,7 @@ def _check_attack(plugin: dict, out: List[dict]) -> None:
             statuses = match.get("blocked_statuses")
             if statuses is not None and not (isinstance(statuses, list) and all(
                     (isinstance(s, int) and not isinstance(s, bool) and 100 <= s <= 599)
-                    or (isinstance(s, str) and s.isdigit() and 100 <= int(s) <= 599) for s in statuses)):
+                    or (isinstance(s, str) and DIGITS_RE.fullmatch(s) and 100 <= int(s) <= 599) for s in statuses)):
                 out.append(finding(WARNING, "match_criteria.blocked_statuses",
                                    "should be a list of HTTP status codes; other values are ignored"))
             if "error_signatures" in match and not _text_list(match["error_signatures"]):
@@ -246,8 +292,9 @@ def _check_attack(plugin: dict, out: List[dict]) -> None:
             out.append(finding(ERROR, where, "must be a mapping with id and payload; it is skipped"))
             continue
         pid = payload.get("id")
-        if pid in (None, ""):
-            out.append(finding(ERROR, f"{where}.id", "is required; a payload without one is skipped"))
+        if not pid or isinstance(pid, (dict, list)):
+            out.append(finding(ERROR, f"{where}.id", "is required (text or a number other than 0); "
+                                                     "a payload without one is skipped"))
         else:
             where = f"payloads[{pid}]"
             if str(pid) in seen:
@@ -270,7 +317,7 @@ def _check_header_pattern(pattern: Any, where: str, out: List[dict]) -> None:
     if "regex" in pattern:
         try:
             re.compile(str(pattern["regex"]))
-        except re.error as exc:
+        except (re.error, RecursionError, OverflowError) as exc:
             out.append(finding(ERROR, f"{where}.regex", f"isn't a valid regular expression ({exc}); it never matches"))
     if "weight" in pattern and str(pattern["weight"]).lower() not in ("strong", "weak"):
         out.append(finding(WARNING, f"{where}.weight", "must be strong or weak; anything else counts as strong"))
@@ -306,10 +353,14 @@ def _check_detection(plugin: dict, out: List[dict]) -> None:
             out.append(finding(ERROR, "block_page.status", "must be a list of HTTP status codes"))
         if "body" in block and not _text_list(block["body"]):
             out.append(finding(ERROR, "block_page.body", "must be a list of text"))
-        for index, pattern in enumerate(block.get("body_regex") or []):
+        body_regex = block.get("body_regex")
+        if body_regex is not None and not isinstance(body_regex, list):
+            out.append(finding(ERROR, "block_page.body_regex", "must be a list of regular expressions"))
+            body_regex = []
+        for index, pattern in enumerate(body_regex or []):
             try:
                 re.compile(str(pattern))
-            except re.error as exc:
+            except (re.error, RecursionError, OverflowError) as exc:
                 out.append(finding(ERROR, f"block_page.body_regex[{index}]",
                                    f"isn't a valid regular expression ({exc})"))
         headers = block.get("headers")
@@ -326,6 +377,9 @@ def check_plugin(plugin: Any, strict: bool = False) -> List[Dict[str, str]]:
     out: List[dict] = []
     if not isinstance(plugin, dict):
         return [finding(ERROR, "", "not a plugin (the file must be a YAML mapping of fields)")]
+    problem = structure_problem(plugin)
+    if problem:
+        return [finding(ERROR, "", f"can't be used: {problem}")]
     if not _is_text(plugin.get("name")):
         out.append(finding(ERROR, "name", "is required"))
     kind = plugin_kind(plugin)
@@ -343,9 +397,9 @@ def check_plugin(plugin: Any, strict: bool = False) -> List[Dict[str, str]]:
                 int_schema = key == "schema_version" and isinstance(plugin[key], int) \
                     and not isinstance(plugin[key], bool)
                 out.append(finding(WARNING if int_schema else ERROR, key, problem))
-    schema = plugin.get("schema_version")
-    if schema is not None and str(schema).strip().isdigit() and int(str(schema).strip()) > int(SCHEMA_VERSION):
-        out.append(finding(ERROR, "schema_version", f"is {str(schema).strip()}, and this wafmap reads schema "
+    schema = schema_number(plugin.get("schema_version"))
+    if schema is not None and schema > int(SCHEMA_VERSION):
+        out.append(finding(ERROR, "schema_version", f"is {schema}, and this wafmap reads schema "
                                                     f"{SCHEMA_VERSION}; update wafmap"))
     if strict:
         for key in STRICT_FIELDS:

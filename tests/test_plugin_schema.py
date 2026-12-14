@@ -183,3 +183,62 @@ def test_a_payloads_request_is_checked_merged_with_its_plugins():
     assert ps.check_plugin(plugin) == []
     plugin["request"] = {}
     assert [f["field"] for f in ps.check_plugin(plugin)] == ["payloads[a].request.multipart"]
+
+
+HUGE = "0x" + "F" * 5000  # YAML reads it as an int too long for Python to print
+HOSTILE = {
+    "deep.yaml": "name: D\npayloads: " + "[" * 3000 + "]" * 3000 + "\n",
+    "huge_name.yaml": f"name: {HUGE}\npayloads: [{{id: a, payload: x}}]\n",
+    "huge_reference.yaml": f"name: R\nreferences: [{HUGE}]\npayloads: [{{id: a, payload: x}}]\n",
+    "superscript_schema.yaml": 'name: S\nschema_version: "²"\npayloads: [{id: a, payload: x}]\n',
+    "long_min_version.yaml": 'name: M\nmin_wafmap_version: "' + "9" * 5000 + '.0.0"\npayloads: [{id: a, payload: x}]\n',
+}
+
+
+def test_hostile_plugin_files_are_skipped_and_never_stop_the_others_loading(tmp_path, monkeypatch):
+    for name, text in HOSTILE.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    (tmp_path / "good.yaml").write_text(GOOD, encoding="utf-8")
+    monkeypatch.setattr(loader, "_engine_version", lambda: "1.1.0")
+    warnings = []
+    names = sorted(p["name"] for p in loader.load_plugins(str(tmp_path), warnings))
+    # The superscript schema is malformed metadata, dropped with a warning; the plugin itself still runs.
+    assert names == ["ACME_SQLI", "S"]
+    text = "\n".join(warnings)
+    for name, why in [("deep.yaml", "nested"), ("huge_name.yaml", "number too long"),
+                      ("huge_reference.yaml", "number too long"), ("long_min_version.yaml", "needs wafmap")]:
+        assert any(name in w and why in w for w in warnings), (name, text)
+    assert "schema_version ignored" in text
+
+
+def test_validate_reports_hostile_files_without_crashing(tmp_path):
+    for name, text in HOSTILE.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    det = "name: D\ntype: waf\n"
+    (tmp_path / "body_regex.yaml").write_text(det + "block_page:\n  body_regex: 5\n", encoding="utf-8")
+    (tmp_path / "nested_regex.yaml").write_text(
+        det + 'patterns:\n  - header: server\n    regex: "' + "(" * 2000 + ")" * 2000 + '"\n', encoding="utf-8")
+    (tmp_path / "statuses.yaml").write_text(
+        'name: X\nmatch_criteria: {blocked_statuses: ["²"]}\npayloads: [{id: a, payload: x}]\n', encoding="utf-8")
+    result = CliRunner().invoke(_cli(), ["plugins", "validate", str(tmp_path)])
+    assert result.exit_code == 1, result.output
+    assert isinstance(result.exception, SystemExit), repr(result.exception)  # not a crash
+    assert "8 files checked" in result.output
+    assert "body_regex: must be a list" in result.output
+    assert "blocked_statuses: should be a list of HTTP status codes" in result.output
+
+
+def test_schema_versions_written_differently_all_count():
+    for value in ("2", 2, "2.0", 2.0):
+        assert "schema 2" in ps.compatibility({"schema_version": value}, "1.1.0"), value
+    for value in ("1", 1, "1.0", True, "²", "two"):
+        assert ps.compatibility({"schema_version": value}, "1.1.0") is None, value
+
+
+def test_metadata_must_match_whole_values_and_payload_ids_must_be_usable():
+    assert ps._metadata_problem("id", "ab\n") and ps._metadata_problem("tags", ["x\n"])
+    assert ps._metadata_problem("references", ["https://example.com/\n"])
+    assert ps._metadata_problem("id", "ab") is None
+    for pid in (0, False, [], ""):
+        found = ps.check_plugin({"name": "X", "payloads": [{"id": pid, "payload": "x"}]})
+        assert ("error", "payloads[0].id") in _levels(found), pid

@@ -473,8 +473,9 @@ def _test_summary_html(data: Dict[str, Any]) -> str:
         f'<small>{_e(summary.get("passed_pct", 0))}%</small></div></div>',
         f'<div class="stat"><div class="label">Blocked</div><div class="value blocked">{_e(blocked)} '
         f'<small>{_e(summary.get("blocked_pct", 0))}%</small></div>'
-        + (f'<div class="small">{_e(summary.get("confirmed_blocked", 0))} confirmed, '
-           f'{_e(summary["dropped"])} possibly (dropped)</div>' if summary.get("dropped") else "")
+        + (f'<div class="small">{_e(summary["confirmed_blocked"])} confirmed, '
+           f'{_e(summary["dropped"])} possibly (dropped)</div>'
+           if summary.get("dropped") and "confirmed_blocked" in summary else "")
         + '</div>',
         f'<div class="stat"><div class="label">No answer or rate limited</div>'
         f'<div class="value{" caution" if unanswered else ""}">{_e(unanswered)}</div></div>',
@@ -541,11 +542,11 @@ def _by_placement_html(summary: Dict[str, Any], skipped: Dict[str, str], placeme
         return ""
     rows = []
     for placement, entry in by.items():
-        pct = entry.get("blocked_pct")
+        pct, count = sigtest.placement_share(entry)
         css = "" if pct is None else "blocked" if pct >= 80 else "caution" if pct >= 50 else "through"
         share = f'<span class="{css}">{_e(f"{pct:g}%")}</span>' if pct is not None else '<span class="muted">no answers</span>'
         rows.append(f"<tr><td>{_e(sigtest.placement_name(placement))}</td>"
-                    f"<td>{_e(entry.get('blocked', 0))} of {_e(entry.get('usable', 0))}</td><td>{share}</td></tr>")
+                    f"<td>{_e(count)}</td><td>{share}</td></tr>")
     for placement, reason in skipped.items():
         rows.append(f'<tr><td>{_e(sigtest.placement_name(placement))}</td><td class="muted">skipped</td>'
                     f'<td class="muted">{_e(reason)}</td></tr>')

@@ -29,7 +29,7 @@ Each payload then gets one verdict:
 | **Rate limited** | HTTP 429 that isn't a block page. With a short `Retry-After`, wafmap waits and sends the payload again | — |
 | **No answer** | A timeout, a proxy failure, a redirect to another site, or a dropped connection whose normal request also failed | — |
 
-A dropped connection is weaker evidence than a block page: some WAFs and IPSes block this way, but a site that is struggling drops connections too. That is why wafmap re-checks the site after every drop. If the normal request fails as well, the site has stopped responding, and after three such payloads in a row the run stops instead of counting the outage as blocks.
+A dropped connection is weaker evidence than a block page: some WAFs and IPSes block this way, but a site that is struggling drops connections too. That is why wafmap re-checks the site after every drop. If the normal request fails as well, or gets a server error (5xx) that the first normal request didn't, the site has stopped responding, and after three such payloads in a row the run stops instead of counting the outage as blocks.
 
 ### Coverage
 
