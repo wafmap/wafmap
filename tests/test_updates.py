@@ -129,7 +129,8 @@ def test_community_is_opt_in_and_remembered(site):
 
 @pytest.mark.parametrize("break_it, message", [
     (lambda s: s.write(sign_with=Ed25519PrivateKey.generate()), "not signed by a key"),
-    (lambda s: (s.write(), (s.root / "plugins/wafmap/extra-one.yaml").write_text("tampered", encoding="utf-8")),
+    (lambda s: (s.add(pid="extra-two"), s.write(),
+                (s.root / "plugins/wafmap/extra-two.yaml").write_text("tampered", encoding="utf-8")),
      "doesn't match the signed index"),
     (lambda s: s.write(generated=NOW - dt.timedelta(days=91)), "older than 90 days"),
     (lambda s: s.write(generated=NOW + dt.timedelta(days=3)), "in the future"),
@@ -495,3 +496,41 @@ def test_the_release_floor_refuses_an_index_older_than_the_one_live_at_release(m
         _updates.fetch_index(Fetcher())
     monkeypatch.setattr(_updates, "parse_index", lambda data, now=None: type("I", (), {"sequence": floor, "sha256": "x"})())
     assert _updates.fetch_index(Fetcher()).sequence == floor
+
+
+def test_unchanged_plugins_are_reused_not_downloaded_again(site):
+    site.add()
+    site.write(sequence=50)
+    files = {str(p.relative_to(site.root)): p.read_bytes() for p in site.root.rglob("*") if p.is_file()}
+    first = FakeSession(files)
+    fetcher = updates.Fetcher(session=first)
+    updates.install(fetcher, updates.plan_update(updates.fetch_index(fetcher), community=False))
+    assert any(url.endswith("extra-one.yaml") for url, _ in first.calls)
+    again = FakeSession(files)
+    fetcher = updates.Fetcher(session=again)
+    seen = []
+    plan = updates.install(fetcher, updates.plan_update(updates.fetch_index(fetcher), community=False),
+                           lambda done, total, path: seen.append((done, total, path)))
+    assert plan.unchanged == ["plugins/wafmap/extra-one.yaml"] and not plan.skipped
+    assert not any(url.endswith(".yaml") for url, _ in again.calls)
+    assert seen == [(1, 1, "plugins/wafmap/extra-one.yaml")]
+
+
+def test_a_tampered_local_copy_is_downloaded_again(site):
+    site.add()
+    site.write(sequence=50)
+    assert update("--from", str(site.root)).exit_code == 0
+    local = updates.data_dir() / "plugins" / "official" / "wafmap" / "extra-one.yaml"
+    local.write_text("changed on disk", encoding="utf-8")
+    assert update("--from", str(site.root)).exit_code == 0
+    assert local.read_bytes() == site.files["plugins/wafmap/extra-one.yaml"]
+
+
+def test_the_fetcher_keeps_one_session_for_the_whole_update(monkeypatch):
+    import requests
+    made = []
+    monkeypatch.setattr(requests, "Session", lambda: made.append(1) or FakeSession({"a": b"1", "b": b"2"}))
+    fetcher = updates.Fetcher()
+    fetcher.get("a", 10)
+    fetcher.get("b", 10)
+    assert len(made) == 1

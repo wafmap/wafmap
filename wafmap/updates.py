@@ -26,7 +26,7 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 HUB = "https://hub.wafmap.com"
 INDEX_NAME = "index.json"
@@ -254,7 +254,9 @@ class Fetcher:
             return _read_regular_file(self.folder, rel, limit)
         import requests
 
-        session = self.session or requests.Session()
+        if self.session is None:  # one connection for the whole update, not a new one per file
+            self.session = requests.Session()
+        session = self.session
         url = f"{HUB}/{rel}"
         try:
             with session.get(url, timeout=TIMEOUT, stream=True, allow_redirects=False,
@@ -367,8 +369,24 @@ def plan_update(index: Index, community: bool) -> Plan:
     return plan
 
 
-def install(fetcher: Fetcher, plan: Plan) -> Plan:
-    """Download, verify and swap in every planned plugin. Atomic: on any error the old set stays."""
+def _local_copy(entry: Entry) -> Optional[bytes]:
+    """The installed file for an unchanged plugin, if it still matches the signed index."""
+    path = data_dir() / "plugins" / entry.source / entry.author / f"{entry.id}.yaml"
+    try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
+            return None
+        body = path.read_bytes()
+    except OSError:
+        return None
+    return body if hashlib.sha256(body).hexdigest() == entry.sha256 else None
+
+
+def install(fetcher: Fetcher, plan: Plan, progress: Optional[Callable[[int, int, str], None]] = None) -> Plan:
+    """
+    Download, verify and swap in every planned plugin. Atomic: on any error the old set stays.
+    Unchanged plugins are copied from the installed set when they still match the index.
+    progress(done, total, path) is called after each file.
+    """
     from wafmap import plugin_schema
     from wafmap.plugins import _read_plugin
 
@@ -378,9 +396,12 @@ def install(fetcher: Fetcher, plan: Plan) -> Plan:
     try:
         installed: Dict[str, str] = {}
         by_path = {e.path: e for e in plan.index.entries}
-        for path in plan.added + plan.updated + plan.unchanged:
+        planned = plan.added + plan.updated + plan.unchanged
+        for done, path in enumerate(planned, 1):
             entry = by_path[path]
-            body = fetcher.get(path, MAX_FILE_BYTES)
+            body = (_local_copy(entry) if path in plan.unchanged else None) or fetcher.get(path, MAX_FILE_BYTES)
+            if progress:
+                progress(done, len(planned), path)
             if hashlib.sha256(body).hexdigest() != entry.sha256:
                 raise UpdateError(f"{path} doesn't match the signed index; nothing was changed")
             target = staging / "plugins" / entry.source / entry.author / f"{entry.id}.yaml"

@@ -1280,14 +1280,19 @@ def plugins_update(check_only: bool, community: Optional[bool], from_dir: Option
     fetcher = updates.Fetcher(from_dir, session)
     state = updates.read_state()
     use_community = bool(state.get("community")) if community is None else community
+    where = from_dir or updates.HUB
+    click.echo(ui.dim(f"Checking the signed plugin index at {where}…"), err=True)
     try:
         index = updates.fetch_index(fetcher)
         plan = updates.plan_update(index, use_community)
         if not check_only:
-            updates.install(fetcher, plan)
+            to_download = len(plan.added) + len(plan.updated)
+            if to_download:
+                click.echo(ui.dim(f"Downloading {to_download} plugin{'s' if to_download != 1 else ''}…"), err=True)
+            with ui.progress(len(plan.added) + len(plan.updated) + len(plan.unchanged), "Installing") as update:
+                updates.install(fetcher, plan, lambda done, total, path: update(done, path.rsplit("/", 1)[-1]))
     except updates.UpdateError as exc:
         raise click.ClickException(str(exc)) from None
-    where = from_dir or updates.HUB
     ui.heading("Plugin update" if not check_only else "Plugin update check")
     ui.rows([
         ("From", f"{where} (signed index {index.sequence}, {index.generated:%Y-%m-%d})"),
