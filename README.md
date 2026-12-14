@@ -143,7 +143,7 @@ Useful options:
 | `-d` | `discover` | Show raw headers, cookies, DNS answers and the probe's response |
 | `-p` | `discover` | Send one test request to see whether a WAF blocks it |
 | `-i FILE` | `discover` | Check every site in FILE (one per line, `#` for comments, `-` for standard input), one row per site. Passive only, so no `--probe` |
-| `-u random` | `discover`, `signatures` | Send a real browser User-Agent instead of the default, which names wafmap and its version (`wafmap-1.1.1`) |
+| `-u random` | `discover`, `signatures` | Send a real browser User-Agent instead of the default, which names wafmap and its version (`wafmap-1.1.2`) |
 | `--only SQL_Injection,XSS_INLINE` | `signatures` | Run only these attack categories |
 | `--delay 2` | `signatures` | Pause 2 s between payloads, for sites that rate-limit |
 | `--plugins DIR` | `signatures` | Also load attack plugins from your own folder, such as private ones you keep outside wafmap. For the web UI, `wafmap-gui --plugins DIR` or the `WAFMAP_PLUGINS` setting |
@@ -259,7 +259,7 @@ payloads:
     description: What this payload checks
 ```
 
-Only add strings a WAF signature should block, not ordinary paths or requests.
+Only add strings a WAF signature should block, not ordinary paths or requests. Use `wafmap.invalid` for any host name in a payload, so a vulnerable site never contacts a real server, and never send anything that changes or deletes data.
 
 A payload can carry its own `request:` settings, which override the category's for that payload. For a multipart upload, `multipart:` takes `fields:` (name: value) and an optional `file:` (`field`, `filename`, `content`, `type`), with `{payload}` marking where the payload goes, plus `cookies:` (name: value) if needed.
 
@@ -283,7 +283,7 @@ tags: [injection]
 
 A plugin that needs a newer wafmap, or a newer `schema_version`, is skipped with a warning. Malformed metadata is ignored with a warning and the plugin still runs. Fields wafmap doesn't know are allowed. Results and JSON exports carry each plugin's `id` and `version`.
 
-Plugins you don't want to share can stay in a folder of your own: load it with `--plugins DIR`. wafmap loads every `.yaml` file in it and its subfolders (not hidden ones). A file that isn't valid YAML, isn't a plugin, is larger than 256 KB or is too unusual to handle safely (nested more than 40 levels deep, or holding a number too long to use) is skipped with a warning, and the rest still load.
+Community attack plugins are in the [wafmap Hub](https://hub.wafmap.com): download one and load its folder with `--plugins`. Plugins you don't want to share can stay in a folder of your own: load it with `--plugins DIR`. wafmap loads every `.yaml` file in it and its subfolders (not hidden ones). A file that isn't valid YAML, isn't a plugin, is larger than 256 KB or is too unusual to handle safely (nested more than 40 levels deep, or holding a number too long to use) is skipped with a warning, and the rest still load.
 
 wafmap publishes a CVE test string only when it triggers the WAF rule without exploiting anything, and either a vendor published it as a test request or it was verified in a lab ([methodology](https://github.com/wafmap/wafmap/blob/main/docs/METHODOLOGY.md#which-cve-test-content-wafmap-publishes)). Recently disclosed CVEs that are still being exploited therefore wait: a string a WAF would block for them is often close to a working exploit. Such a CVE is added once a test request like that exists, or once it is old, patched and its test strings are widely published, as with Log4Shell. Until then, [check your WAF's own rules](#checking-coverage-for-recent-cves).
 
@@ -302,14 +302,12 @@ wafmap signatures <your test site> --only Example_Category   # attack plugins
 
 Test attack plugins only against a site you are authorised to test, such as your own lab.
 
-### Get it added
+### Share it
 
-wafmap doesn't accept pull requests for now. To get a vendor or attack category added, open an issue:
+- **An attack category:** add it to the [wafmap Hub](https://hub.wafmap.com), the catalogue of community attack plugins, with a pull request to [wafmap/wafmap-hub](https://github.com/wafmap/wafmap-hub) ([how to contribute](https://github.com/wafmap/wafmap-hub/blob/main/CONTRIBUTING.md)). Every plugin is checked and reviewed before it is added, and anyone can load it with `--plugins`.
+- **A vendor:** use the [missing vendor form](https://github.com/wafmap/wafmap/issues/new?template=missing-vendor.yml). Vendor detection is part of wafmap itself.
 
-- **A vendor:** use the [missing vendor form](https://github.com/wafmap/wafmap/issues/new?template=missing-vendor.yml).
-- **An attack category:** open an issue that names it and links public sources for its payloads.
-
-Describe the signals or payloads and where they come from, plus the output of your test, rather than pasting your plugin file. The maintainer writes the plugin from that.
+wafmap itself doesn't accept pull requests for now. To suggest an attack category for the plugins bundled with wafmap, open an issue that names it and links public sources for its payloads, rather than pasting your plugin file. The maintainer writes the plugin from that.
 
 ## Development
 

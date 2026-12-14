@@ -318,7 +318,7 @@
    ],
    "cve": [],
    "cwe": "SQL Injection (CWE-89)",
-   "error_signatures": 3,
+   "error_signatures": 4,
    "mitre_ttps": [
     "T1190: Exploit Public-Facing Application"
    ],
