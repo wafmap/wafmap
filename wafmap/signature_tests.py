@@ -763,7 +763,7 @@ CONFIRMED_COVERAGE_MEANING = {
 def shown_coverage(summary: dict) -> Tuple[Optional[str], str]:
     """
     (level, meaning) to show people: confirmed coverage, which leaves dropped connections
-    out. An export from before 1.1 has no confirmed figures, so it shows its coverage.
+    out. An export from 1.0.0 has no confirmed figures, so it shows its coverage.
     """
     if "confirmed_coverage" in summary:
         level = summary["confirmed_coverage"]
