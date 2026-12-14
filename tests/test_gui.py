@@ -801,3 +801,146 @@ def test_gui_job_total_counts_every_placement(monkeypatch):
     base = {"url": "https://example.com", "confirmed": True}
     assert gui.check_request("test", base) == 3
     assert gui.check_request("test", {**base, "placements": ["query", "json", "cookie"]}) == 7
+
+
+# --desktop: the mode an app uses to show the web UI in its own window.
+
+DESKTOP_TOKEN = "a" * 64
+
+
+def _desktop_server(port_chosen=43210):
+    class Server:
+        def __init__(self, port):
+            self.server_port = port or port_chosen
+
+        def serve_forever(self):
+            pass
+
+        def server_close(self):
+            pass
+
+    return lambda host, port, app, threaded=False, request_handler=None: Server(port)
+
+
+def test_gui_desktop_reads_token_from_stdin_and_prints_one_ready_line(monkeypatch, capsys):
+    import io
+    import json
+    import webbrowser
+    from wafmap import gui, __version__
+
+    bound = []
+    monkeypatch.setattr("sys.stdin", io.StringIO(DESKTOP_TOKEN + "\n"))
+    monkeypatch.setattr(gui, "_exit_when_stdin_closes", lambda: None)  # the real one ends the process
+    monkeypatch.setattr(webbrowser, "open", lambda url: pytest.fail("--desktop never opens a browser"))
+    real_create_app = gui.create_app
+    monkeypatch.setattr(gui, "create_app", lambda **kw: bound.append(kw) or real_create_app(**kw))
+    monkeypatch.setattr("werkzeug.serving.make_server", _desktop_server())
+
+    gui.main(["--desktop"])
+
+    out = capsys.readouterr().out
+    assert len(out.splitlines()) == 1  # stdout carries the ready line and nothing else
+    ready = json.loads(out)
+    assert ready == {"event": "ready", "protocol": 1, "port": 43210, "engine": __version__,
+                     "cookie": gui.token_cookie_name(DESKTOP_TOKEN)}
+    assert bound[0]["token"] == DESKTOP_TOKEN and bound[0]["cookie_samesite"] == "Lax"
+    assert bound[0]["allow_any_host"] is False
+    assert DESKTOP_TOKEN not in out  # the token never leaves through stdout
+
+
+def test_gui_desktop_refuses_a_bad_token_and_remote_options(monkeypatch):
+    import io
+    from wafmap import gui
+
+    monkeypatch.setattr(gui, "_exit_when_stdin_closes", lambda: pytest.fail("not reached"))
+    for bad in ("", "short\n", "a" * 40 + " b\n", "a" * 300 + "\n"):
+        monkeypatch.setattr("sys.stdin", io.StringIO(bad))
+        with pytest.raises(SystemExit, match="access token on the first line of stdin"):
+            gui.main(["--desktop"])
+    monkeypatch.setattr("sys.stdin", None)
+    with pytest.raises(SystemExit, match="access token"):
+        gui.main(["--desktop"])
+    for extra in (["--host", "127.0.0.1"], ["--container"], ["--allow-remote"]):
+        with pytest.raises(SystemExit, match=f"127.0.0.1 only; leave out {extra[0]}"):
+            gui.main(["--desktop", *extra])
+
+
+def test_gui_desktop_cookie_is_lax_and_works_without_the_token_address():
+    from wafmap import gui
+
+    client = gui.create_app(token=DESKTOP_TOKEN, cookie_samesite="Lax").test_client()
+    local = {"Host": "127.0.0.1:43210"}
+    assert client.get("/api/health", headers=local).status_code == 401
+    # The icon is public (browsers ask for it before the cookie exists); nothing else is.
+    assert client.get("/favicon.ico", headers=local).status_code == 200
+    assert client.get("/favicon.ico", headers={"Host": "evil.example"}).status_code == 403
+    first = client.get(f"/?token={DESKTOP_TOKEN}", headers=local)
+    assert first.status_code == 302 and "SameSite=Lax" in first.headers["Set-Cookie"]
+    assert "HttpOnly" in first.headers["Set-Cookie"]
+
+    # An app may set the cookie itself and never put the token in an address.
+    fresh = gui.create_app(token=DESKTOP_TOKEN, cookie_samesite="Lax").test_client()
+    fresh.set_cookie(gui.token_cookie_name(DESKTOP_TOKEN), DESKTOP_TOKEN, domain="127.0.0.1")
+    health = fresh.get("/api/health", headers=local)
+    assert health.status_code == 200 and health.get_json()["protocol"] == 1
+    fresh.set_cookie(gui.token_cookie_name(DESKTOP_TOKEN), "b" * 64, domain="127.0.0.1")
+    assert fresh.get("/api/health", headers=local).status_code == 401
+    assert fresh.post("/api/discover", json={"url": "https://example.com"},
+                      headers={**local, "Origin": "https://evil.example"}).status_code == 403
+
+
+def test_gui_port_zero_reports_the_port_it_got():
+    from wafmap import gui
+
+    server, port = gui._bind_server(gui.create_app(), "127.0.0.1", [0])
+    try:
+        assert port == server.server_port and port > 0
+    finally:
+        server.server_close()
+
+
+def test_gui_desktop_end_to_end_as_an_app_starts_it(tmp_path):
+    """A real engine process, started the way an app does: token on stdin, ready line, exit on EOF."""
+    import json
+    import subprocess
+    import sys
+    import time
+    import urllib.error
+    import urllib.request
+    from wafmap import gui
+
+    engine = subprocess.Popen([sys.executable, "-m", "wafmap.gui", "--desktop"], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    try:
+        engine.stdin.write(DESKTOP_TOKEN + "\n")
+        engine.stdin.flush()
+        ready = json.loads(engine.stdout.readline())
+        assert ready["event"] == "ready" and ready["port"] > 0
+        assert DESKTOP_TOKEN not in " ".join(engine.args)
+        base = f"http://127.0.0.1:{ready['port']}"
+
+        def get(path, cookie=None):
+            req = urllib.request.Request(base + path, headers={"Cookie": cookie} if cookie else {})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as resp:
+                    return resp.status, json.loads(resp.read() or b"null")
+            except urllib.error.HTTPError as exc:
+                return exc.code, None
+
+        assert get("/api/health")[0] == 401 and get("/")[0] == 401
+        status, body = get("/api/health", f"{ready['cookie']}={DESKTOP_TOKEN}")
+        assert status == 200 and body["version"] == ready["engine"]
+        assert ready["cookie"] == gui.token_cookie_name(DESKTOP_TOKEN)
+
+        engine.stdin.close()  # the app quit or crashed
+        deadline = time.monotonic() + 10
+        while engine.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert engine.returncode == 0
+        assert engine.stdout.read() == ""  # nothing after the ready line
+    finally:
+        if engine.poll() is None:
+            engine.kill()
+        engine.wait(timeout=10)
+        for pipe in (engine.stdout, engine.stderr):
+            pipe.close()

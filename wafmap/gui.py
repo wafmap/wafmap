@@ -1286,16 +1286,31 @@ class Job:
         return out
 
 
-def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume_yes: bool = False) -> Flask:
+DESKTOP_PROTOCOL = 1  # The --desktop ready line and /api/health report it; raise it only for a breaking change.
+DESKTOP_TOKEN = re.compile(r"[A-Za-z0-9_-]{32,256}")  # URL- and cookie-safe, at least 128 bits of hex.
+
+
+def token_cookie_name(token: str) -> str:
+    """The cookie that carries the access token: wafmap_token_ + the first 8 hex digits of its SHA-256.
+
+    Cookies ignore ports, so each run gets its own cookie name: two containers or apps don't clash.
+    An app embedding the web UI may set this cookie itself instead of loading /?token=... first.
+    """
+    return "wafmap_token_" + hashlib.sha256(token.encode()).hexdigest()[:8]
+
+
+def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume_yes: bool = False,
+               cookie_samesite: str = "Strict") -> Flask:
     """allow_any_host turns off the check that requests are addressed to this machine (--allow-remote).
 
-    With a token (--container), every request must carry it: the address printed at startup has it
-    as ?token=..., which the page swaps for a cookie. The host check alone can't stop a direct client
-    on another machine, which can send "Host: localhost" if the port is published beyond 127.0.0.1.
+    With a token (--container, --desktop), every request must carry it: the address printed at startup
+    has it as ?token=..., which the page swaps for a cookie. The host check alone can't stop a direct
+    client on another machine, which can send "Host: localhost" if the port is published beyond 127.0.0.1.
+    cookie_samesite is "Lax" in --desktop mode: an app's own start page loads the first address, and
+    WebKit withholds a Strict cookie set by a redirect that another origin started.
     """
     app = Flask(__name__)
-    # Cookies ignore ports, so each run gets its own cookie name: two containers don't clash.
-    token_cookie = "wafmap_token_" + hashlib.sha256(token.encode()).hexdigest()[:8] if token else ""
+    token_cookie = token_cookie_name(token) if token else ""
     rate_lock = threading.Lock()  # One rate-limit run at a time, so runs can't add up past MAX_RPS.
     jobs: Dict[str, Job] = {}
     jobs_lock = threading.Lock()
@@ -1356,12 +1371,12 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
         origin = request.headers.get("Origin")
         if origin and urlsplit(origin).netloc != request.host:
             return jsonify({"error": "Requests from other sites are refused."}), 403
-        if token:
+        if token and request.path != "/favicon.ico":  # Browsers fetch the icon before the cookie is set.
             given = request.args.get("token", "")
             if given and hmac.compare_digest(given, token):
                 # Swap the token in the address for a cookie, so it leaves the address bar and history.
                 response = redirect(request.path)
-                response.set_cookie(token_cookie, token, httponly=True, samesite="Strict", path="/")
+                response.set_cookie(token_cookie, token, httponly=True, samesite=cookie_samesite, path="/")
                 return response
             if not hmac.compare_digest(request.cookies.get(token_cookie, ""), token):
                 return jsonify({"error": "Open the address wafmap printed when it started: "
@@ -1388,7 +1403,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
 
     @app.get("/api/health")
     def health() -> Response:
-        return jsonify({"ok": True, "service": "wafmap-gui"})
+        return jsonify({"ok": True, "service": "wafmap-gui", "version": __version__, "protocol": DESKTOP_PROTOCOL})
 
     @app.get("/api/categories")
     def categories_api() -> Response:
@@ -1556,7 +1571,9 @@ def _bind_server(app: Flask, host: str, ports: List[int], verbose: bool = False)
         if last_error:
             continue
         try:
-            return make_server(host, port, app, threaded=True, request_handler=_request_handler(verbose)), port
+            server = make_server(host, port, app, threaded=True, request_handler=_request_handler(verbose))
+            # With port 0 the system picks one: report that, not 0.
+            return server, getattr(server, "server_port", None) or port
         except (OSError, SystemExit) as exc:  # Taken between the check and the bind.
             last_error = exc if isinstance(exc, OSError) else OSError(f"port {port} is in use")
     raise last_error or OSError("no port to try")
@@ -1567,6 +1584,29 @@ def _browser_url(host: str, port: int) -> str:
     if ":" in shown:
         shown = f"[{shown}]"
     return f"http://{shown}:{port}"
+
+
+def _read_desktop_token() -> str:
+    """The access token from the first line of stdin (--desktop), so it never shows in the process list."""
+    line = sys.stdin.readline() if sys.stdin is not None else ""
+    token = line.strip()
+    if not DESKTOP_TOKEN.fullmatch(token):
+        sys.exit("--desktop expects the access token on the first line of stdin: 32 to 256 letters, "
+                 "digits, '-' or '_'.")
+    return token
+
+
+def _exit_when_stdin_closes() -> None:
+    """--desktop: stop as soon as the app that started us closes our stdin, whether it quit or crashed."""
+    def wait() -> None:
+        try:
+            while sys.stdin.read(4096):
+                pass
+        finally:
+            sys.stdout.flush()
+            os._exit(0)  # Runs in progress stop with the process; no engine outlives its app.
+
+    threading.Thread(target=wait, name="wafmap-desktop-stdin", daemon=True).start()
 
 
 def main(argv: Optional[List[str]] = None) -> None:
@@ -1586,6 +1626,10 @@ def main(argv: Optional[List[str]] = None) -> None:
                         help="For running in a container (the Docker image uses it): listen on every interface "
                              "inside the container, but still only answer requests addressed to localhost. "
                              "Publish the port on 127.0.0.1 only.")
+    parser.add_argument("--desktop", action="store_true",
+                        help="For an app that shows the web UI in its own window: read the access token from the "
+                             "first line of stdin, listen on 127.0.0.1 on a free port (or --port), print one JSON "
+                             "line when ready, and exit when stdin closes. Implies --no-browser.")
     parser.add_argument("-y", "--yes", action="store_true",
                         help="Keep the authorisation boxes ticked between runs instead of asking each time. "
                              "You still need authorisation for every site you test.")
@@ -1594,6 +1638,16 @@ def main(argv: Optional[List[str]] = None) -> None:
     parser.add_argument("-v", "--verbose", action="store_true", help="Print a line for every request the browser makes.")
     parser.add_argument("--debug", action="store_true", help="Add the Python traceback to internal errors.")
     args = parser.parse_args(argv)
+
+    token: Optional[str] = None
+    if args.desktop:
+        clash = [flag for flag, given in (("--container", args.container), ("--host", args.host is not None),
+                                          ("--allow-remote", args.allow_remote)) if given]
+        if clash:
+            sys.exit(f"--desktop always listens on 127.0.0.1 only; leave out {', '.join(clash)}.")
+        token = _read_desktop_token()
+        _exit_when_stdin_closes()
+        args.no_browser = True
 
     from . import plugins as plugin_loader
 
@@ -1623,10 +1677,15 @@ def main(argv: Optional[List[str]] = None) -> None:
     if not local and not args.allow_remote:
         sys.exit(f"Refusing to listen on {args.host}: anyone who can reach it could use this machine to send "
                  "attack payloads and load. Use 127.0.0.1, or add --allow-remote if you mean it.")
-    token = secrets.token_urlsafe(24) if args.container else None
-    app = create_app(allow_any_host=not local and args.allow_remote, token=token, assume_yes=args.yes)
+    if args.container:
+        token = secrets.token_urlsafe(24)
+    app = create_app(allow_any_host=not local and args.allow_remote, token=token, assume_yes=args.yes,
+                     cookie_samesite="Lax" if args.desktop else "Strict")
     app.debug = args.debug
-    ports = [args.port] if args.port is not None else list(range(DEFAULT_PORT, LAST_PORT + 1))
+    if args.port is not None:
+        ports = [args.port]
+    else:
+        ports = [0] if args.desktop else list(range(DEFAULT_PORT, LAST_PORT + 1))
     try:
         server, port = _bind_server(app, args.host, ports, verbose=args.verbose)
     except OSError as exc:
@@ -1637,7 +1696,11 @@ def main(argv: Optional[List[str]] = None) -> None:
 
     url = _browser_url(args.host, port)
     note = f" (port {DEFAULT_PORT} was in use)" if args.port is None and port != DEFAULT_PORT else ""
-    if args.container:
+    if args.desktop:
+        # The only line on stdout: the app waits for it. Everything else goes to stderr.
+        print(json.dumps({"event": "ready", "protocol": DESKTOP_PROTOCOL, "port": port,
+                          "engine": __version__, "cookie": token_cookie_name(token)}), flush=True)
+    elif args.container:
         print(f"wafmap web UI running in the container on port {port}. If you published it with "
               f"-p 127.0.0.1:{port}:{port}, open http://127.0.0.1:{port}/?token={token} "
               "(the token is the login). Press Ctrl+C to stop.", flush=True)
