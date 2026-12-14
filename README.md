@@ -143,7 +143,7 @@ Useful options:
 | `-d` | `discover` | Show raw headers, cookies, DNS answers and the probe's response |
 | `-p` | `discover` | Send one test request to see whether a WAF blocks it |
 | `-i FILE` | `discover` | Check every site in FILE (one per line, `#` for comments, `-` for standard input), one row per site. Passive only, so no `--probe` |
-| `-u random` | `discover`, `signatures` | Send a real browser User-Agent instead of the default, which names wafmap and its version (`wafmap-1.0.1`) |
+| `-u random` | `discover`, `signatures` | Send a real browser User-Agent instead of the default, which names wafmap and its version (`wafmap-1.1.0`) |
 | `--only SQL_Injection,XSS_INLINE` | `signatures` | Run only these attack categories |
 | `--delay 2` | `signatures` | Pause 2 s between payloads, for sites that rate-limit |
 | `--plugins DIR` | `signatures` | Also load attack plugins from your own folder, such as private ones you keep outside wafmap. For the web UI, `wafmap-gui --plugins DIR` or the `WAFMAP_PLUGINS` setting |
