@@ -539,6 +539,8 @@ def _row(plugin: dict, payload: dict, http_code: Any, verdict: dict, placement: 
         "basis": verdict.get("basis") if verdict["status"] == BLOCKED else None,
         "plugin_id": plugin_id(plugin),
         "plugin_version": str(plugin["version"]) if plugin.get("version") not in (None, "") else None,
+        # Where the plugin came from: bundled, official, community or local (see plugins.SOURCE_KEY).
+        "plugin_source": str(plugin.get("_source") or "local"),
     }
 
 

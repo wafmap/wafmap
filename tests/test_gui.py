@@ -601,7 +601,7 @@ def test_gui_report_saves_signature_results_in_the_cli_shape():
     assert as_json.get_json()["command"] == "signatures"
     # Columns are only ever added: 1.0.1 appended basis, plugin_id and plugin_version (None for this old-shaped row).
     assert as_json.get_json()["results"] == [["SQL_Injection", "CWE-89", "a", "' OR 1=1", "BLOCKED", 403, "HTTP 403",
-                                              "query", "", None, None, None]]
+                                              "query", "", None, None, None, None]]
     assert as_json.get_json()["wafmap_version"]
     assert 'filename="wafmap-signatures-example.com-' in as_json.headers["Content-Disposition"]
     assert as_html.mimetype == "text/html" and b"Signature test report" in as_html.data

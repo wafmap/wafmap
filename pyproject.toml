@@ -39,6 +39,13 @@ dependencies = [
     "Flask>=2.2",
     # Imported directly by the web UI (werkzeug.serving); Flask 2.2 needs 2.2 anyway.
     "Werkzeug>=2.2",
+    # Verifies the signature on plugin updates (Ed25519). 42.0 has prebuilt wheels for every platform.
+    "cryptography>=42.0",
+    # cryptography's own cffi minimum (1.12) has no wheels for current Pythons and fails to build.
+    "cffi>=1.15.1; platform_python_implementation != 'PyPy'",
+    "cffi>=1.16.0; python_version >= '3.12' and platform_python_implementation != 'PyPy'",
+    "cffi>=1.17.0; python_version >= '3.13' and platform_python_implementation != 'PyPy'",
+    "cffi>=2.0.0; python_version >= '3.14' and platform_python_implementation != 'PyPy'",
 ]
 
 [project.optional-dependencies]

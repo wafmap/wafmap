@@ -1085,7 +1085,8 @@
    "placement",
    "basis",
    "plugin_id",
-   "plugin_version"
+   "plugin_version",
+   "plugin_source"
   ],
   "summary_fields": [
    "total",

@@ -82,6 +82,10 @@ The rules that keep old and new plugins working together:
 - **Malformed metadata is ignored with a warning**, and the plugin still runs.
 - **A plugin for a newer standard or a newer wafmap is skipped with a warning** (`schema_version` above 1, or `min_wafmap_version` above the running version), rather than half-run.
 - **Two plugins with the same name or `id` both load**, with a warning, because `--only` and reports can't tell them apart.
-- Results and JSON exports carry each payload's plugin `id` and `version`, so a result can be traced to the exact plugin that produced it.
+- Results and JSON exports carry each payload's plugin `id`, `version` and source (`bundled`, `official`, `community` or `local`), and the sequence number of the signed index downloaded plugins came from, so a result can be traced to the exact plugin that produced it.
+
+### Downloaded plugins
+
+`wafmap plugins update` installs attack plugins from the wafmap Hub only from an index signed with the maintainer's offline Ed25519 key, whose public half ships with wafmap. Each file must match the SHA-256 the index gives for it. wafmap refuses an index whose sequence number is lower than the last one it installed (so an old index can't bring back a plugin removed for being unsafe) and an index more than 90 days old (so a frozen copy can't hide fixes). Plugins that fail the plugin standard in strict mode are skipped. Official plugins (the maintainer's) install by default; community plugins (reviewed, written by others) only on request. An official plugin replaces a bundled one with the same name only when its version is higher; a community plugin never replaces another.
 
 `wafmap plugins validate PATH` checks plugin files against all of this and the engine's own fields, and exits with status 1 on any error. `--strict` also requires `schema_version`, `id`, `version`, `author`, `license` and at least one reference: the metadata a plugin needs before it is shared with others.

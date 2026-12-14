@@ -102,8 +102,8 @@ def test_test_command_exports_json_and_html(monkeypatch, tmp_path):
     assert report["summary"]["passed"] == 1
     assert report["results"][0][1] == "SQL Injection (CWE-89)"
     assert report["wafmap_version"] and list(report)[0] == "wafmap_version"
-    # 1.0's nine columns, then basis, plugin_id and plugin_version.
-    assert all(len(row) == 12 for row in report["results"])
+    # 1.0's nine columns, then basis, plugin_id, plugin_version and plugin_source.
+    assert all(len(row) == 13 for row in report["results"])
     assert {row[9] for row in report["results"]} <= {"status", "block_page", "dropped", None}
     assert report["summary"]["confirmed_blocked"] == 1
 

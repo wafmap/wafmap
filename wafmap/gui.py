@@ -1157,6 +1157,12 @@ def check_request(command: str, payload: Dict[str, Any]) -> int:
     return 1
 
 
+def _plugin_index_sequence():
+    from . import plugins as plugin_loader
+
+    return plugin_loader.loaded_index_sequence
+
+
 def run_signature_test(payload: Dict[str, Any], on_progress=None, should_stop=None, on_wait=None,
                        on_planned=None) -> Dict[str, Any]:
     url = normalize_url(str(payload.get("url", "")).strip())
@@ -1186,6 +1192,7 @@ def run_signature_test(payload: Dict[str, Any], on_progress=None, should_stop=No
             sigtest.RATE_LIMIT_HINT, "Set a Delay under Request options to stay under the site's rate limit.") or None,
         "error": baseline["error"],
         "rate_limit_waits": {"count": run["waits"], "seconds": run["waited_seconds"]},
+        "plugin_index_sequence": _plugin_index_sequence(),
         "delay": run["delay"],
         "placements": run["placements"],
         "skipped_placements": run["skipped_placements"],
@@ -1228,7 +1235,7 @@ def export_shape(data: Dict[str, Any]) -> Dict[str, Any]:
         return data
     rows = [[r.get("category"), r.get("cwe"), r.get("id"), r.get("payload_raw", r.get("payload_display")),
              r.get("status"), r.get("http_code"), r.get("reason"), r.get("placement", "query"), r.get("cve", ""),
-             r.get("basis"), r.get("plugin_id"), r.get("plugin_version")]
+             r.get("basis"), r.get("plugin_id"), r.get("plugin_version"), r.get("plugin_source")]
             for r in data.get("results") or []]
     return {**data, "command": "signatures", "results": rows}
 
@@ -1596,6 +1603,12 @@ def main(argv: Optional[List[str]] = None) -> None:
         sys.exit(f"Plugin folder not found: {', '.join(missing)} (from --plugins or {plugin_loader.PLUGINS_ENV}).")
     if plugin_loader.extra_plugin_dirs():
         print("Also loading attack plugins from " + ", ".join(plugin_loader.extra_plugin_dirs()), file=sys.stderr)
+    if sys.stderr.isatty():
+        from . import updates
+
+        line = updates.hint()
+        if line:
+            print(line, file=sys.stderr)
 
     if args.container:
         if args.host is not None:

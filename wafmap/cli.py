@@ -2,6 +2,7 @@
 import csv
 import json
 import os
+import sys
 import random
 import re
 import textwrap
@@ -842,6 +843,10 @@ def _render_test_results(url: str, rows: List[dict], verbose: bool) -> None:
              type=click.Path(exists=True, file_okay=False, dir_okay=True),
              help="Also load attack plugins (YAML) from this folder, e.g. private ones you keep outside "
                   "wafmap. Repeatable. The WAFMAP_PLUGINS setting does the same.")
+@click.option("--source", "plugin_source", default="all", show_default=True,
+             type=click.Choice(["all", "bundled"], case_sensitive=False),
+             help="Which plugins to use: all (bundled, downloaded with `wafmap plugins update`, and --plugins "
+                  "folders) or bundled (only the plugins that came with this wafmap version, plus --plugins).")
 @click.option("--only", "only_plugins", metavar="CATEGORIES", default="",
              help="Comma-separated attack categories to run, e.g. SQL_Injection,XSS_INLINE. "
                   "Default: all.")
@@ -870,7 +875,7 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
                only_plugins: str, sort_column: str, timeout: int, delay: float,
                html: Optional[str], json: Optional[str], yes: bool,
                headers: tuple = (), cookie: Optional[str] = None, proxy: Optional[str] = None,
-               placements: Optional[List[str]] = None, plugin_dirs: tuple = ()):
+               placements: Optional[List[str]] = None, plugin_dirs: tuple = (), plugin_source: str = "all"):
     """Send attack payloads to URL and report which ones get through.
 
     Each payload is a real attack string (SQL injection, XSS, path traversal
@@ -896,10 +901,12 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
     from wafmap import plugins as plugin_loader
 
     plugin_loader.extra_dirs = list(plugin_dirs)
+    plugin_loader.include_downloads = plugin_source.lower() != "bundled"
     missing = [d for d in plugin_loader.extra_plugin_dirs() if not os.path.isdir(d)]
     if missing:
         raise click.UsageError(f"Plugin folder not found: {', '.join(missing)} "
                                f"(from --plugins or {plugin_loader.PLUGINS_ENV}).")
+    _update_hint()
     plugin_loader.load_warnings.clear()
     plugins, plugin_warnings = sigtest.prepare_plugins(load_attack_plugins() or [])
     for warning in plugin_loader.load_warnings + plugin_warnings:
@@ -969,6 +976,8 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
         "rate_limit_waits": {"count": run["waits"], "seconds": run["waited_seconds"]},
         "placements": run["placements"],
         "skipped_placements": run["skipped_placements"],
+        # The signed plugin index the downloaded plugins came from (None: none were used).
+        "plugin_index_sequence": plugin_loader.loaded_index_sequence,
         **options.describe(),
         "debug": {
             "user_agent": final_user_agent,
@@ -990,6 +999,7 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
                 row.get("basis"),
                 row.get("plugin_id"),
                 row.get("plugin_version"),
+                row.get("plugin_source"),
             ]
             for row in sorted_rows
         ],
@@ -1224,9 +1234,108 @@ def _print_rate_limit_result(summary: dict) -> None:
     ui.rows(pairs)
 
 
-@cli.group("plugins", short_help="Check plugin files against the plugin standard.")
+def _update_hint() -> None:
+    """One line suggesting `wafmap plugins update`, on interactive runs only. Never uses the network."""
+    if not sys.stdout.isatty():
+        return
+    from wafmap import updates
+
+    line = updates.hint()
+    if line:
+        click.echo(ui.dim(line), err=True)
+
+
+@cli.group("plugins", short_help="Update, list and check attack plugins.")
 def plugins_group() -> None:
-    """Work with plugin files."""
+    """Update, list and check attack plugins."""
+
+
+@plugins_group.command("update", short_help="Download the latest signed plugins from the wafmap Hub.")
+@click.option("--check", "check_only", is_flag=True, help="Only say what would change; install nothing.")
+@click.option("--community/--no-community", default=None,
+              help="Also install community plugins (reviewed Hub plugins written by others), or stop. "
+                   "Remembered for later updates. Default: official plugins only.")
+@click.option("--from", "from_dir", metavar="DIR", type=click.Path(exists=True, file_okay=False),
+              help="Install from a downloaded copy of the Hub site (index.json, index.json.sig and plugins/) "
+                   "instead of hub.wafmap.com, for computers without internet access.")
+@click.option("--proxy", metavar="URL", help="Send the download through this HTTP(S) proxy.")
+def plugins_update(check_only: bool, community: Optional[bool], from_dir: Optional[str], proxy: Optional[str]) -> None:
+    """
+    Download the latest attack plugins from the wafmap Hub (hub.wafmap.com).
+
+    Plugins are installed only from an index signed by the wafmap maintainer, and only
+    when each file matches it. They go to a folder of your own (see `wafmap plugins list`),
+    next to the plugins bundled with wafmap, which are never changed. Official plugins
+    install by default; community plugins only with --community. Nothing is sent but
+    the requests for the files.
+    """
+    from wafmap import updates
+
+    session = None
+    if proxy and not from_dir:
+        session = get_session()
+        _request_options((), None, proxy, "").apply(session, updates.HUB)
+    fetcher = updates.Fetcher(from_dir, session)
+    state = updates.read_state()
+    use_community = bool(state.get("community")) if community is None else community
+    try:
+        index = updates.fetch_index(fetcher)
+        plan = updates.plan_update(index, use_community)
+        if not check_only:
+            updates.install(fetcher, plan)
+    except updates.UpdateError as exc:
+        raise click.ClickException(str(exc)) from None
+    where = from_dir or updates.HUB
+    ui.heading("Plugin update" if not check_only else "Plugin update check")
+    ui.rows([
+        ("From", f"{where} (signed index {index.sequence}, {index.generated:%Y-%m-%d})"),
+        ("Community", "included" if use_community else "not included (add --community)"),
+        ("New", str(len(plan.added))),
+        ("Updated", str(len(plan.updated))),
+        ("Removed", str(len(plan.removed))),
+        ("Unchanged", str(len(plan.unchanged))),
+    ])
+    for path in plan.too_new:
+        ui.note(f"Not installed, needs a newer wafmap: {path}")
+    for path in plan.skipped:
+        ui.warning(f"Not installed: {path} failed wafmap's plugin checks.")
+    if check_only:
+        ui.note("Nothing was installed (--check).")
+
+
+@plugins_group.command("list", short_help="List the attack plugins wafmap would load, and where each comes from.")
+@click.option("--source", "plugin_source", default="all", show_default=True,
+              type=click.Choice(["all", "bundled"], case_sensitive=False),
+              help="all, or bundled to ignore downloaded plugins (as signatures --source bundled does).")
+@click.option("--plugins", "plugin_dirs", metavar="DIR", multiple=True,
+              type=click.Path(exists=True, file_okay=False, dir_okay=True), help="Also list plugins in this folder.")
+def plugins_list(plugin_source: str, plugin_dirs: tuple) -> None:
+    """List every attack plugin wafmap would load, with its version and source."""
+    from wafmap import plugins as plugin_loader, updates
+
+    plugin_loader.extra_dirs = list(plugin_dirs)
+    plugin_loader.include_downloads = plugin_source.lower() != "bundled"
+    plugin_loader.load_warnings.clear()
+    plugins, warnings = sigtest.prepare_plugins(load_attack_plugins() or [])
+    for warning in plugin_loader.load_warnings + warnings:
+        ui.warning(warning)
+    rows = [(str(p.get("name", "")), str(p.get("version") or "-"), str(p.get(plugin_loader.SOURCE_KEY, "local")),
+             str(len(p.get("payloads") or []))) for p in plugins]
+    ui.table(["Plugin", "Version", "Source", "Payloads"], rows)
+    last = updates.last_update()
+    ui.note(f"Downloaded plugins: {updates.data_dir() / 'plugins'} "
+            f"(last updated: {last:%Y-%m-%d})" if last else "No plugins downloaded yet: run `wafmap plugins update`.")
+
+
+@plugins_group.command("reset", short_help="Remove downloaded plugins; keep only the bundled ones.")
+def plugins_reset() -> None:
+    """Remove every plugin downloaded with `wafmap plugins update`. Bundled plugins stay."""
+    from wafmap import updates
+
+    if updates.reset():
+        ui.note(f"Removed the downloaded plugins from {updates.data_dir()}.")
+    else:
+        ui.note("No downloaded plugins to remove.")
 
 
 def _plugin_files(paths) -> Tuple[List[str], List[str]]:

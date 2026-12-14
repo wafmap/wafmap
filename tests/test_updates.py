@@ -1,0 +1,304 @@
+"""Plugin updates: signed index, verification, install, precedence, the hint (wafmap/updates.py)."""
+
+import base64
+import datetime as dt
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from wafmap import plugins as plugin_loader
+from wafmap import updates
+
+NOW = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+
+
+def plugin_text(author="wafmap", pid="extra-one", name="HUB_EXTRA", version="1.0.0", payload="<b>x</b>", **extra):
+    lines = [
+        'schema_version: "1"', f"id: {pid}", f'version: "{version}"', f"author: {author}", "license: Apache-2.0",
+        'references: ["https://owasp.org/x"]', 'min_wafmap_version: "1.1.0"', f"name: {name}",
+        "description: A test plugin.", "payloads:", "  - id: one", f"    payload: {json.dumps(payload)}",
+    ]
+    lines += [f"{k}: {v}" for k, v in extra.items()]
+    return "\n".join(lines) + "\n"
+
+
+class Site:
+    """A local copy of the Hub site, signed with a test key."""
+
+    def __init__(self, root: Path, key=None):
+        self.root = root
+        self.key = key or Ed25519PrivateKey.generate()
+        self.files = {}
+        self.entries = []
+
+    @property
+    def public(self) -> str:
+        raw = self.key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        return base64.b64encode(raw).decode()
+
+    def add(self, author="wafmap", pid="extra-one", text=None, source=None, digest=None, **entry):
+        text = text if text is not None else plugin_text(author=author, pid=pid)
+        path = f"plugins/{author}/{pid}.yaml"
+        self.files[path] = text.encode()
+        item = {"id": pid, "author": author, "version": "1.0.0", "path": path,
+                "sha256": digest or hashlib.sha256(text.encode()).hexdigest(),
+                "channel": source or ("official" if author == "wafmap" else "community"),
+                "min_wafmap_version": "1.1.0", "schema_version": "1"}
+        item.update(entry)
+        self.entries.append(item)
+
+    def write(self, sequence=100, generated=None, sign_with=None, raw_index=None):
+        generated = generated or NOW
+        index = raw_index if raw_index is not None else json.dumps({
+            "schema": 1, "sequence": sequence, "generated": generated.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "plugins": self.entries}).encode()
+        (self.root / "index.json").write_bytes(index)
+        signer = sign_with or self.key
+        raw = signer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        sig = {"key_id": updates.key_id(raw), "signature": base64.b64encode(signer.sign(index)).decode()}
+        (self.root / "index.json.sig").write_text(json.dumps(sig), encoding="utf-8")
+        for path, body in self.files.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_bytes(body)
+        return self
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    s = Site(tmp_path / "site")
+    s.root.mkdir()
+    monkeypatch.setattr(updates, "UPDATE_KEYS", [s.public])
+    return s
+
+
+def update(*args):
+    from wafmap.cli import cli
+
+    return CliRunner().invoke(cli, ["plugins", "update", *args])
+
+
+def loaded():
+    plugins = plugin_loader.load_attack_plugins()
+    return {p["name"]: p for p in plugins}
+
+
+def test_official_plugins_install_from_a_signed_copy(site):
+    site.add()
+    site.add(author="alice", pid="alice-one", text=plugin_text(author="alice", pid="alice-one", name="ALICE_ONE"))
+    site.write()
+    result = update("--from", str(site.root))
+    assert result.exit_code == 0, result.output
+    assert "New" in result.output
+    plugins = loaded()
+    assert plugins["HUB_EXTRA"]["_source"] == "official"
+    assert "ALICE_ONE" not in plugins  # community only on request
+    assert plugin_loader.loaded_index_sequence == 100
+    assert plugins["SQL_Injection"]["_source"] == "bundled"
+
+
+def test_community_is_opt_in_and_remembered(site):
+    site.add()
+    site.add(author="alice", pid="alice-one", text=plugin_text(author="alice", pid="alice-one", name="ALICE_ONE"))
+    site.write()
+    assert update("--from", str(site.root), "--community").exit_code == 0
+    assert loaded()["ALICE_ONE"]["_source"] == "community"
+    site.write(sequence=101)
+    assert update("--from", str(site.root)).exit_code == 0  # remembered
+    assert "ALICE_ONE" in loaded()
+    assert update("--from", str(site.root), "--no-community").exit_code == 0
+    assert "ALICE_ONE" not in loaded()
+
+
+@pytest.mark.parametrize("break_it, message", [
+    (lambda s: s.write(sign_with=Ed25519PrivateKey.generate()), "not signed by a key"),
+    (lambda s: (s.write(), (s.root / "plugins/wafmap/extra-one.yaml").write_text("tampered", encoding="utf-8")),
+     "doesn't match the signed index"),
+    (lambda s: s.write(generated=NOW - dt.timedelta(days=91)), "older than 90 days"),
+    (lambda s: s.write(generated=NOW + dt.timedelta(days=3)), "in the future"),
+    (lambda s: s.write(raw_index=b"not json"), "not valid JSON"),
+    (lambda s: (s.entries[0].update(path="plugins/wafmap/../../x.yaml"), s.write()), "can't read"),
+    (lambda s: (s.entries[0].update(channel="community"), s.write()), "can't read"),
+    (lambda s: (s.entries[0].update(sha256="0" * 63), s.write()), "can't read"),
+    (lambda s: (s.entries.append(dict(s.entries[0])), s.write()), "can't read"),
+])
+def test_bad_updates_change_nothing(site, break_it, message):
+    site.add()
+    site.write(sequence=50)
+    assert update("--from", str(site.root)).exit_code == 0
+    before = sorted(p.name for p in updates.data_dir().rglob("*.yaml"))
+    break_it(site)
+    result = update("--from", str(site.root))
+    assert result.exit_code == 1 and message in result.output
+    assert sorted(p.name for p in updates.data_dir().rglob("*.yaml")) == before
+    assert updates.read_state()["sequence"] == 50
+
+
+def test_an_older_index_is_refused(site):
+    site.add()
+    site.write(sequence=200)
+    assert update("--from", str(site.root)).exit_code == 0
+    site.write(sequence=199)
+    result = update("--from", str(site.root))
+    assert result.exit_code == 1 and "older than the one installed" in result.output
+
+
+def test_no_trusted_key_means_no_updates(site, monkeypatch):
+    site.add()
+    site.write()
+    monkeypatch.setattr(updates, "UPDATE_KEYS", [])
+    result = update("--from", str(site.root))
+    assert result.exit_code == 1 and "no key" in result.output
+    assert not (updates.data_dir() / "plugins").exists()
+
+
+def test_plugins_needing_a_newer_wafmap_or_failing_checks_are_skipped(site):
+    site.add(pid="too-new", text=plugin_text(pid="too-new", name="TOO_NEW"), min_wafmap_version="99.0.0")
+    site.add(pid="broken", text=plugin_text(pid="broken", name="BROKEN").replace("payloads:", "payloadz:"))
+    site.add()
+    site.write()
+    result = update("--from", str(site.root))
+    assert result.exit_code == 0
+    assert "needs a newer wafmap" in result.output and "failed wafmap's plugin checks" in result.output
+    names = loaded()
+    assert "HUB_EXTRA" in names and "TOO_NEW" not in names and "BROKEN" not in names
+
+
+def test_check_installs_nothing(site):
+    site.add()
+    site.write()
+    result = update("--from", str(site.root), "--check")
+    assert result.exit_code == 0 and "Nothing was installed" in result.output
+    assert updates.read_state() == {}
+
+
+def test_official_updates_replace_bundled_plugins_only_when_newer(site):
+    newer = plugin_text(pid="sql-injection", name="SQL_Injection", version="2.0.0", payload="' OR 2=2 -- ")
+    site.add(pid="sql-injection", text=newer, version="2.0.0")
+    site.add(author="alice", pid="xss-copy", text=plugin_text(author="alice", pid="xss-copy", name="XSS_INLINE"))
+    site.write()
+    assert update("--from", str(site.root), "--community").exit_code == 0
+    plugins = plugin_loader.load_attack_plugins()
+    sql = [p for p in plugins if p["name"] == "SQL_Injection"]
+    assert len(sql) == 1 and sql[0]["_source"] == "official" and sql[0]["version"] == "2.0.0"
+    xss = [p for p in plugins if p["name"] == "XSS_INLINE"]
+    assert len(xss) == 1 and xss[0]["_source"] == "bundled"  # community never replaces
+    assert any("Ignoring the downloaded community plugin 'XSS_INLINE'" in w for w in plugin_loader.load_warnings)
+    plugin_loader.include_downloads = False  # --source bundled
+    bundled = [p for p in plugin_loader.load_attack_plugins() if p["name"] == "SQL_Injection"]
+    assert bundled[0]["_source"] == "bundled" and plugin_loader.loaded_index_sequence is None
+
+
+def test_a_plugin_file_cannot_claim_its_source(tmp_path, monkeypatch):
+    folder = tmp_path / "mine"
+    folder.mkdir()
+    (folder / "x.yaml").write_text(plugin_text(name="MINE", _source="official"), encoding="utf-8")
+    monkeypatch.setattr(plugin_loader, "extra_dirs", [str(folder)])
+    assert loaded()["MINE"]["_source"] == "local"
+
+
+def test_reset_removes_downloads(site):
+    site.add()
+    site.write()
+    update("--from", str(site.root))
+    from wafmap.cli import cli
+
+    result = CliRunner().invoke(cli, ["plugins", "reset"])
+    assert result.exit_code == 0 and "Removed" in result.output
+    assert "HUB_EXTRA" not in loaded() and updates.read_state() == {}
+
+
+def test_list_shows_sources(site):
+    site.add()
+    site.write()
+    update("--from", str(site.root))
+    from wafmap.cli import cli
+
+    out = CliRunner().invoke(cli, ["plugins", "list"]).output
+    assert "HUB_EXTRA" in out and "official" in out and "bundled" in out
+
+
+def test_hint(monkeypatch, site):
+    monkeypatch.delenv("WAFMAP_NO_UPDATE_HINT")
+    monkeypatch.delenv("CI", raising=False)
+    assert "last updated: never" in updates.hint()
+    site.add()
+    site.write()
+    update("--from", str(site.root))
+    assert updates.hint() is None
+    state = updates.read_state()
+    state["updated_at"] = (NOW - dt.timedelta(days=31)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (updates.data_dir() / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    assert "31 days ago" in updates.hint()
+    monkeypatch.setenv("CI", "true")
+    assert updates.hint() is None
+
+
+def test_data_dir_override_and_platform_defaults(monkeypatch, tmp_path):
+    monkeypatch.setenv("WAFMAP_DATA_DIR", str(tmp_path / "x"))
+    assert updates.data_dir() == tmp_path / "x"
+    monkeypatch.delenv("WAFMAP_DATA_DIR")
+    monkeypatch.setattr(updates.sys, "platform", "linux")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    assert updates.data_dir() == tmp_path / "xdg" / "wafmap"
+
+
+class FakeResponse:
+    def __init__(self, status, body):
+        self.status_code, self.body = status, body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def iter_content(self, size):
+        for i in range(0, len(self.body), size):
+            yield self.body[i:i + size]
+
+
+class FakeSession:
+    def __init__(self, files):
+        self.files, self.calls = files, []
+
+    def get(self, url, **kwargs):
+        self.calls.append((url, kwargs))
+        rel = url.split("hub.wafmap.com/", 1)[1]
+        if rel not in self.files:
+            return FakeResponse(302, b"")
+        return FakeResponse(200, self.files[rel])
+
+
+def test_downloads_come_only_from_the_hub_without_redirects(site):
+    site.add()
+    site.write()
+    files = {str(p.relative_to(site.root)): p.read_bytes() for p in site.root.rglob("*") if p.is_file()}
+    session = FakeSession(files)
+    fetcher = updates.Fetcher(session=session)
+    index = updates.fetch_index(fetcher)
+    updates.install(fetcher, updates.plan_update(index, community=False))
+    assert all(url.startswith("https://hub.wafmap.com/") for url, _ in session.calls)
+    assert all(kw["allow_redirects"] is False and kw["headers"]["User-Agent"].startswith("wafmap/")
+               for _, kw in session.calls)
+    with pytest.raises(updates.UpdateError, match="HTTP 302"):
+        updates.Fetcher(session=FakeSession({})).get("index.json", 100)
+    with pytest.raises(updates.UpdateError, match="larger than expected"):
+        updates.Fetcher(session=FakeSession({"index.json": b"x" * 200})).get("index.json", 100)
+
+
+def test_exports_record_plugin_source(site):
+    from wafmap import signature_tests as sigtest
+
+    site.add()
+    site.write()
+    update("--from", str(site.root))
+    plugins = sigtest.prepare_plugins(plugin_loader.load_attack_plugins())[0]
+    verdict = {"status": sigtest.BLOCKED, "reason": "HTTP 403", "vendor": None, "reached_app": False, "basis": "status"}
+    sources = {p["name"]: sigtest._row(p, p["payloads"][0], 403, verdict)["plugin_source"] for p in plugins}
+    assert sources["HUB_EXTRA"] == "official" and sources["SQL_Injection"] == "bundled"
+    assert sigtest._row({"name": "X"}, {"id": "a", "payload": "b"}, 403, verdict)["plugin_source"] == "local"

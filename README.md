@@ -117,6 +117,8 @@ Every command has a short alias: `d`, `sig` and `rl`.
 | `discover` | Identifies vendors from response headers, cookies, DNS and IP ranges. Each vendor is graded *confirmed* or *possible*. | 1 (2 with `--probe`) |
 | `signatures` | Sends each attack payload and reports **blocked**, **got through** or **reached app** (the app returned an error, so it may be vulnerable). A connection the site closes without answering counts as possibly blocked, since some WAFs block by dropping, but only if the site still answers a normal request straight after. If the site rate-limits and says how long to wait, wafmap waits and sends the payload again. A payload is never sent on to another site: wafmap follows a redirect only to the hosts the site's normal request was redirected to, and reports any other redirect as an error. | One per payload |
 | `rate-limit` | Sends requests at a fixed rate and reports when, if ever, the site starts limiting them, with an estimated limit such as "about 5 requests per 10 s". A run at `--rps 1` shows whether the site counts over a longer period. Capped at 50 per second and 60 seconds. | rps × window |
+| `plugins update` | Downloads the latest signed attack plugins from the [wafmap Hub](https://hub.wafmap.com). See [Updating plugins](#updating-plugins). | One per plugin file, to hub.wafmap.com only |
+| `plugins list` | Lists every attack plugin wafmap would load, with its version and where it comes from. | None |
 | `plugins validate` | Checks plugin files against the [plugin standard](#plugin-metadata) and reports every problem. | None |
 
 <!-- vendors:start (generated from wafmap/plugins/detection; tests/test_discovery.py checks it) -->
@@ -146,6 +148,7 @@ Useful options:
 | `-u random` | `discover`, `signatures` | Send a real browser User-Agent instead of the default, which names wafmap and its version (`wafmap-1.1.2`) |
 | `--only SQL_Injection,XSS_INLINE` | `signatures` | Run only these attack categories |
 | `--delay 2` | `signatures` | Pause 2 s between payloads, for sites that rate-limit |
+| `--source bundled` | `signatures`, `plugins list` | Use only the plugins that came with this wafmap version (and `--plugins` folders), not downloaded ones, so a run matches anyone else's on the same version |
 | `--plugins DIR` | `signatures` | Also load attack plugins from your own folder, such as private ones you keep outside wafmap. For the web UI, `wafmap-gui --plugins DIR` or the `WAFMAP_PLUGINS` setting |
 | `--placement all` | `signatures` | Send each payload in the query string, a form body, a JSON body, a cookie and the Referer header (or a list such as `query,json`), and compare how much each one blocks. WAFs often check JSON bodies and cookies less closely |
 | `--rps 20 --window 10` | `rate-limit` | 20 requests per second for 10 seconds |
@@ -159,6 +162,24 @@ Useful options:
 Run `wafmap COMMAND -h` for every option.
 
 Extra headers and cookies go only to the target's own host and port: a redirect or request anywhere else goes without them. Reports and exports list their names, never their values. The web UI has the same three fields under Request options. To see HTTPS traffic in an intercepting proxy, trust its certificate: `export REQUESTS_CA_BUNDLE=/path/to/proxy-ca.pem`. Inside Docker, `127.0.0.1` is the container itself: reach a proxy on your machine at `host.docker.internal`.
+
+### Updating plugins
+
+wafmap comes with its plugins and works offline. `wafmap plugins update` adds newer ones from the [wafmap Hub](https://hub.wafmap.com) between releases:
+
+```bash
+wafmap plugins update               # the maintainer's official plugins
+wafmap plugins update --community   # also community plugins (reviewed, written by others); remembered
+wafmap plugins update --check       # only say what would change
+wafmap plugins list                 # every plugin, its version and source: bundled, official, community or local
+wafmap plugins reset                # remove downloaded plugins
+```
+
+- **Only when you ask.** Nothing else contacts the Hub, and nothing updates during a test. On an interactive run, wafmap prints one line when plugins were never updated or are over 30 days old (`WAFMAP_NO_UPDATE_HINT=1` hides it; it never shows in scripts or CI).
+- **Signed.** wafmap installs a plugin only from an index signed by the maintainer and only if the file matches it. It refuses an index that is unsigned, older than the one it last installed, or more than 90 days old, and checks every plugin against the plugin standard before using it. Then nothing changes.
+- **Next to the bundled plugins, never over them.** Downloads go to a folder of your own (`~/.local/share/wafmap` on Linux, `~/Library/Application Support/wafmap` on macOS, `%LOCALAPPDATA%\wafmap` on Windows, or `WAFMAP_DATA_DIR`). An official plugin replaces a bundled one only when it is a newer version of it; a community plugin never does.
+- **Traceable.** Results and exports record each plugin's source and version, and which signed index the downloads came from. `--source bundled` runs only the plugins that came with your wafmap version.
+- **No internet?** Copy `index.json`, `index.json.sig` and the `plugins/` folder from hub.wafmap.com to the computer and run `wafmap plugins update --from DIR`. With a proxy: `--proxy URL`. In Docker, keep the folder in a volume: `-v wafmap-data:/data -e WAFMAP_DATA_DIR=/data`.
 
 ### Checking coverage for recent CVEs
 
