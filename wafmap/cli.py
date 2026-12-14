@@ -7,7 +7,7 @@ import re
 import textwrap
 from importlib import resources, metadata
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import List, Set, Optional, Any
+from typing import List, Set, Optional, Any, Tuple
 from urllib.parse import urlparse
 
 import click
@@ -1222,6 +1222,88 @@ def _print_rate_limit_result(summary: dict) -> None:
         pairs.append(("Workers", str(summary["worker_threads"])))
     pairs.append(("User-Agent", summary.get("user_agent", RATE_LIMIT_USER_AGENT)))
     ui.rows(pairs)
+
+
+@cli.group("plugins", short_help="Check plugin files against the plugin standard.")
+def plugins_group() -> None:
+    """Work with plugin files."""
+
+
+def _plugin_files(paths) -> Tuple[List[str], List[str]]:
+    """(the .yaml files the engine would load from these paths, notes about files it wouldn't)."""
+    files, notes = [], []
+    for path in paths:
+        if os.path.isdir(path):
+            for root, dirs, names in os.walk(path):
+                dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+                for name in sorted(names):
+                    if name.startswith("."):
+                        continue
+                    if name.endswith(".yaml"):
+                        files.append(os.path.join(root, name))
+                    elif name.endswith(".yml"):
+                        notes.append(f"{os.path.join(root, name)}: not loaded; wafmap reads .yaml files only.")
+        elif path.endswith(".yaml"):
+            files.append(path)
+        else:
+            notes.append(f"{path}: not loaded; wafmap reads .yaml files only.")
+    return files, notes
+
+
+@plugins_group.command("validate", short_help="Check plugin files and report every problem.")
+@click.argument("paths", nargs=-1, required=True, type=click.Path(exists=True))
+@click.option("--strict", is_flag=True,
+              help="Also require the metadata a published plugin needs: schema_version, id, version, author, "
+                   "license and references.")
+def plugins_validate(paths, strict: bool) -> None:
+    """
+    Check plugin files (or every .yaml file in folders) against the plugin standard.
+
+    Errors are problems that make wafmap skip a plugin or a payload, or malformed
+    metadata. Warnings are likely mistakes in a plugin that still runs. Exits with
+    status 1 when there is any error.
+    """
+    from wafmap import plugin_schema
+    from wafmap.plugins import _read_plugin
+
+    files, notes = _plugin_files(paths)
+    errors = warnings = 0
+    loaded = []
+    for path in files:
+        plugin, problem = _read_plugin(path)
+        found = [plugin_schema.finding(plugin_schema.ERROR, "", problem)] if problem else \
+            plugin_schema.check_plugin(plugin, strict=strict)
+        too_new = plugin_schema.compatibility(plugin, __version__) if plugin is not None else None
+        if too_new and "needs wafmap" in too_new:
+            found.append(plugin_schema.finding(plugin_schema.WARNING, "min_wafmap_version",
+                                               f"this wafmap would skip the plugin: {too_new}"))
+        if plugin is not None:
+            loaded.append(plugin)
+        file_errors = sum(1 for f in found if f["level"] == plugin_schema.ERROR)
+        errors += file_errors
+        warnings += len(found) - file_errors
+        if not found:
+            click.echo(f"{click.style('ok', fg='green', bold=True)}     {ui.clean(path)}")
+            continue
+        label = click.style("error", fg="red", bold=True) if file_errors else \
+            click.style("warn", fg=ui.CAUTION, bold=True)
+        click.echo(f"{label}  {' ' * (5 - len('error' if file_errors else 'warn'))}{ui.clean(path)}")
+        for item in found:
+            word = "error" if item["level"] == plugin_schema.ERROR else "warning"
+            where = f"{item['field']}: " if item["field"] else ""
+            click.echo(f"{ui.INDENT}{ui.INDENT}{ui.dim(word.ljust(7))}  {ui.clean(where + item['message'])}")
+    for note in notes + plugin_schema.duplicate_warnings(loaded):
+        warnings += 1
+        ui.warning(note)
+    if not files:
+        ui.error("No .yaml plugin files found.")
+        raise SystemExit(1)
+    click.echo()
+    summary = (f"{len(files)} file{'s' if len(files) != 1 else ''} checked: "
+               f"{errors} error{'s' if errors != 1 else ''}, {warnings} warning{'s' if warnings != 1 else ''}.")
+    click.echo(click.style(summary, bold=True))
+    if errors:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -132,8 +132,7 @@ def placements_for(plugin: dict, placements: List[str]) -> List[str]:
 # Headers a plugin may not set: the HTTP client sets them from the request itself, and
 # overriding them breaks or smuggles requests (Host would send the payload to another
 # site behind the same server or CDN).
-REFUSED_PLUGIN_HEADERS = {"host", "connection", "content-length", "keep-alive", "proxy-authorization",
-                          "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"}
+from wafmap.plugin_schema import REFUSED_PLUGIN_HEADERS  # noqa: E402  (kept importable from here)
 
 
 def refused_header(request: Any) -> Optional[str]:

@@ -3,6 +3,8 @@ from typing import List, Optional
 
 import yaml
 
+from wafmap import plugin_schema
+
 # Extra attack-plugin folders, outside the package: --plugins DIR and the
 # WAFMAP_PLUGINS setting (folders separated by os.pathsep, ":" on macOS and Linux).
 # Plugins there are loaded after the bundled ones and never shipped with wafmap.
@@ -62,12 +64,25 @@ def load_plugins(plugin_dir, warnings: Optional[List[str]] = None):
             if file.endswith(".yaml") and not file.startswith("."):
                 plugin_path = os.path.join(root, file)
                 plugin_data, problem = _read_plugin(plugin_path)
+                if not problem:
+                    # A plugin written for a newer schema or a newer wafmap is skipped, not half-run.
+                    problem = plugin_schema.compatibility(plugin_data, _engine_version())
                 if problem:
                     if warnings is not None:
                         warnings.append(f"Skipping plugin file {plugin_path}: {problem}.")
                     continue
+                # Malformed optional metadata (id, version, ...) is dropped; the plugin still runs.
+                plugin_data, dropped = plugin_schema.clean_metadata(plugin_data)
+                if warnings is not None:
+                    warnings.extend(f"Plugin file {plugin_path}: {note}" for note in dropped)
                 plugins.append(plugin_data)
     return plugins
+
+
+def _engine_version() -> str:
+    from wafmap import __version__
+
+    return __version__
 
 
 def load_detection_plugins():
@@ -81,5 +96,6 @@ def load_attack_plugins():
     plugins = load_plugins(attacks_dir, warnings)
     for folder in extra_plugin_dirs():
         plugins += load_plugins(folder, warnings)
+    warnings += plugin_schema.duplicate_warnings(plugins)
     load_warnings[:] = warnings
     return plugins

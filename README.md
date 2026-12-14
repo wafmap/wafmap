@@ -115,8 +115,9 @@ Every command has a short alias: `d`, `sig` and `rl`.
 | Command | What it does | Requests sent |
 |---|---|---|
 | `discover` | Identifies vendors from response headers, cookies, DNS and IP ranges. Each vendor is graded *confirmed* or *possible*. | 1 (2 with `--probe`) |
-| `signatures` | Sends each attack payload and reports **blocked**, **got through** or **reached app** (the app returned an error, so it may be vulnerable). A connection the site closes without answering counts as blocked, since some WAFs block by dropping. If the site rate-limits and says how long to wait, wafmap waits and sends the payload again. A payload is never sent on to another site: wafmap follows a redirect only to the hosts the site's normal request was redirected to, and reports any other redirect as an error. | One per payload |
+| `signatures` | Sends each attack payload and reports **blocked**, **got through** or **reached app** (the app returned an error, so it may be vulnerable). A connection the site closes without answering counts as possibly blocked, since some WAFs block by dropping, but only if the site still answers a normal request straight after. If the site rate-limits and says how long to wait, wafmap waits and sends the payload again. A payload is never sent on to another site: wafmap follows a redirect only to the hosts the site's normal request was redirected to, and reports any other redirect as an error. | One per payload |
 | `rate-limit` | Sends requests at a fixed rate and reports when, if ever, the site starts limiting them, with an estimated limit such as "about 5 requests per 10 s". A run at `--rps 1` shows whether the site counts over a longer period. Capped at 50 per second and 60 seconds. | rps × window |
+| `plugins validate` | Checks plugin files against the [plugin standard](#plugin-metadata) and reports every problem. | None |
 
 <!-- vendors:start (generated from wafmap/plugins/detection; tests/test_discovery.py checks it) -->
 <details>
@@ -182,6 +183,8 @@ A WAF rule only buys time until the server is patched. A blocked request doesn't
 - **Possible** vendors are based on weaker signals. Treat them as leads to check, not findings.
 
 Results describe one site, from one place, at one time. Run the same test again after a change to compare.
+
+The [methodology note](https://github.com/wafmap/wafmap/blob/main/docs/METHODOLOGY.md) explains every verdict in more detail, and which CVE test content wafmap publishes.
 
 ## Web interface
 
@@ -262,19 +265,40 @@ A payload can carry its own `request:` settings, which override the category's f
 
 A plugin can't set `Host`, `Content-Length`, `Transfer-Encoding` or other headers the HTTP client sets from the request itself: wafmap skips such a plugin or payload with a warning.
 
+### Plugin metadata
+
+Any plugin can also say what it is, who wrote it and where its content comes from. All of it is optional:
+
+```yaml
+schema_version: "1"               # the plugin standard the file follows
+id: example-category              # lowercase letters, digits, hyphens; defaults to the name
+version: "1.0.0"                  # bump it whenever the content changes
+author: your-github-handle
+license: Apache-2.0               # an SPDX identifier
+references:                       # https:// sources for the payloads or signals
+  - "https://example.com/advisory"
+min_wafmap_version: "1.1.0"       # the oldest wafmap the plugin works with
+tags: [injection]
+```
+
+A plugin that needs a newer wafmap, or a newer `schema_version`, is skipped with a warning. Malformed metadata is ignored with a warning and the plugin still runs. Fields wafmap doesn't know are allowed. Results and JSON exports carry each plugin's `id` and `version`.
+
 Plugins you don't want to share can stay in a folder of your own: load it with `--plugins DIR`. wafmap loads every `.yaml` file in it and its subfolders (not hidden ones). A file that isn't valid YAML, isn't a plugin or is larger than 256 KB is skipped with a warning, and the rest still load.
 
-wafmap leaves out test strings for recently disclosed CVEs that are still being exploited: a string a WAF would block for them is close to a working exploit. Such a CVE is added once its vendor publishes a test request that triggers the rule without exploiting anything, or once it is old, patched and its test strings are widely published, as with Log4Shell. Until then, [check your WAF's own rules](#checking-coverage-for-recent-cves).
+wafmap publishes a CVE test string only when it triggers the WAF rule without exploiting anything, and either a vendor published it as a test request or it was verified in a lab ([methodology](https://github.com/wafmap/wafmap/blob/main/docs/METHODOLOGY.md#which-cve-test-content-wafmap-publishes)). Recently disclosed CVEs that are still being exploited therefore wait: a string a WAF would block for them is often close to a working exploit. Such a CVE is added once a test request like that exists, or once it is old, patched and its test strings are widely published, as with Log4Shell. Until then, [check your WAF's own rules](#checking-coverage-for-recent-cves).
 
 ### Test your plugin
 
 With a [development setup](#development):
 
 ```bash
+wafmap plugins validate my-plugins/                    # checks every .yaml file in the folder
 pytest -q                                              # checks every bundled plugin
 wafmap discover <a site that uses the vendor> -v        # detection plugins
 wafmap signatures <your test site> --only Example_Category   # attack plugins
 ```
+
+`wafmap plugins validate` reports every problem with one message each, and exits with status 1 on any error: a plugin or payload wafmap would skip, a setting that would fail at run time, or malformed metadata. Warnings are likely mistakes in a plugin that still runs. Add `--strict` to also require `schema_version`, `id`, `version`, `author`, `license` and `references`.
 
 Test attack plugins only against a site you are authorised to test, such as your own lab.
 

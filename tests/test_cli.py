@@ -40,8 +40,8 @@ def test_help_includes_banner(monkeypatch):
     assert "Usage  cli COMMAND URL [OPTIONS]" in result.output
     # Commands in workflow order, each with its short alias.
     section = result.output.split("\nCommands\n")[1].split("\nExamples\n")[0]
-    commands = [line.split(",")[0].strip() for line in section.splitlines() if line.strip()]
-    assert commands == ["discover", "signatures", "rate-limit"]
+    commands = [line.split()[0].rstrip(",") for line in section.splitlines() if line.strip()]
+    assert commands == ["discover", "signatures", "rate-limit", "plugins"]
     assert "discover, d " in result.output and "signatures, sig " in result.output and "rate-limit, rl " in result.output
     assert "wafmap discover testme.wafmap.com --probe" in result.output
     assert "authorised to test" in result.output
