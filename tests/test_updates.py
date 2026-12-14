@@ -18,6 +18,18 @@ from wafmap import updates
 NOW = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
 
 
+from wafmap.updates import MIN_INDEX_SEQUENCE as RELEASE_FLOOR  # read before the fixture below lowers it
+
+
+@pytest.fixture(autouse=True)
+def _no_release_floor(monkeypatch):
+    """Sample indexes use small sequences; the release's floor is tested on its own below."""
+    from wafmap import updates as _updates
+
+    monkeypatch.setattr(_updates, "MIN_INDEX_SEQUENCE", 0)
+
+
+
 def plugin_text(author="wafmap", pid="extra-one", name="HUB_EXTRA", version="1.0.0", payload="<b>x</b>", **extra):
     lines = [
         'schema_version: "1"', f"id: {pid}", f'version: "{version}"', f"author: {author}", "license: Apache-2.0",
@@ -462,3 +474,24 @@ def test_a_linked_folder_inside_a_from_folder_is_refused(site, tmp_path):
     (site.root / "plugins" / "wafmap").symlink_to(elsewhere)
     result = update("--from", str(site.root))
     assert "is a link" in result.output
+
+
+
+def test_the_release_floor_refuses_an_index_older_than_the_one_live_at_release(monkeypatch):
+    """A fresh install can't be fed an older signed index than the one live when this version shipped."""
+    from wafmap import updates as _updates
+
+    floor = RELEASE_FLOOR
+    assert floor >= 1797223243  # 1.3.0: the index signed on 14 Dec 2026
+    monkeypatch.setattr(_updates, "MIN_INDEX_SEQUENCE", floor)
+    monkeypatch.setattr(_updates, "verify_signature", lambda *a, **k: None)
+    monkeypatch.setattr(_updates, "parse_index", lambda data, now=None: type("I", (), {"sequence": floor - 1, "sha256": "x"})())
+
+    class Fetcher:
+        def get(self, name, limit):
+            return b"{}"
+
+    with pytest.raises(_updates.UpdateError, match="older than one already installed"):
+        _updates.fetch_index(Fetcher())
+    monkeypatch.setattr(_updates, "parse_index", lambda data, now=None: type("I", (), {"sequence": floor, "sha256": "x"})())
+    assert _updates.fetch_index(Fetcher()).sequence == floor
