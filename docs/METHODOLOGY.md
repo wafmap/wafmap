@@ -6,7 +6,7 @@ wafmap tests from the outside. It sends ordinary HTTP requests from your machine
 
 ## Finding the vendors (`discover`)
 
-`discover` sends one request (two with `--probe`) and looks at response headers, cookies, DNS CNAMEs and the edge's IP ranges. Each signal comes from a detection plugin and is either strong or weak.
+`discover` sends one request (two with `--probe`) and looks at response headers, cookies, DNS CNAMEs and the edge's IP ranges. Each signal comes from a detection plugin and is either strong or weak. Vendor plugins live in the wafmap Hub and cite the vendor documentation or public fingerprint behind each signal; their regular expressions are limited so that no plugin can make `discover` hang.
 
 - **Confirmed:** one strong signal, or two different weak ones.
 - **Possible:** anything less. Treat it as a lead to check, not a finding.

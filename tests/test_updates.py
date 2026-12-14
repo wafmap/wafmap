@@ -47,7 +47,7 @@ class Site:
         self.files[path] = text.encode()
         item = {"id": pid, "author": author, "version": "1.0.0", "path": path,
                 "sha256": digest or hashlib.sha256(text.encode()).hexdigest(),
-                "channel": source or ("official" if author == "wafmap" else "community"),
+                "channel": source or ("official" if author == "wafmap" else "community"), "kind": "attack",
                 "min_wafmap_version": "1.1.0", "schema_version": "1"}
         item.update(entry)
         self.entries.append(item)
@@ -302,3 +302,73 @@ def test_exports_record_plugin_source(site):
     sources = {p["name"]: sigtest._row(p, p["payloads"][0], 403, verdict)["plugin_source"] for p in plugins}
     assert sources["HUB_EXTRA"] == "official" and sources["SQL_Injection"] == "bundled"
     assert sigtest._row({"name": "X"}, {"id": "a", "payload": "b"}, 403, verdict)["plugin_source"] == "local"
+
+
+def vendor_text(pid="example-edge", name="Example Edge", version="1.0.0", author="wafmap", extra=""):
+    return (f'schema_version: "1"\nid: {pid}\nversion: "{version}"\nauthor: {author}\nlicense: Apache-2.0\n'
+            f'references: ["https://docs.example-edge.example/headers"]\nmin_wafmap_version: "1.2.0"\n'
+            f'name: "{name}"\ndescription: Detects {name}.\ntype: cdn\npatterns:\n  - header: x-example-edge\n'
+            f'ip_ranges: ["185.199.108.0/22", "140.82.112.0/20"]\n' + extra)
+
+
+def test_vendor_plugins_install_and_are_used_by_discover(site):
+    from wafmap import discovery
+
+    site.add(pid="example-edge", text=vendor_text(), kind="detection")
+    site.write()
+    assert update("--from", str(site.root)).exit_code == 0
+    vendors = {p["name"]: p for p in plugin_loader.load_detection_plugins()}
+    assert vendors["Example Edge"]["_source"] == "official"
+    assert vendors["Cloudflare"]["_source"] == "bundled"
+    found = discovery.detect_waf_with_evidence({"X-Example-Edge": "1"}, addresses=["185.199.109.153"])
+    assert found["Example Edge"]["confidence"] == "confirmed"
+    assert {e["source"] for e in found["Example Edge"]["evidence"]} >= {"ip"}
+    # Vendor plugins never load as attack categories, and vice versa.
+    assert "Example Edge" not in {p["name"] for p in plugin_loader.load_attack_plugins()}
+
+
+def test_index_kind_must_match_the_file(site):
+    site.add(pid="example-edge", text=vendor_text(), kind="attack")
+    site.write()
+    result = update("--from", str(site.root))
+    assert result.exit_code == 0 and "failed wafmap's plugin checks" in result.output
+    assert "Example Edge" not in {p["name"] for p in plugin_loader.load_detection_plugins()}
+
+
+def test_official_vendor_update_replaces_the_bundled_one_only_when_newer(site):
+    newer = vendor_text(pid="cloudflare", name="Cloudflare", version="9.0.0")
+    site.add(pid="cloudflare", text=newer, kind="detection", version="9.0.0")
+    site.add(author="alice", pid="fastly", kind="detection",
+             text=vendor_text(pid="fastly", name="Fastly", author="alice"))
+    site.write()
+    assert update("--from", str(site.root), "--community").exit_code == 0
+    vendors = [p for p in plugin_loader.load_detection_plugins() if p["name"] in ("Cloudflare", "Fastly")]
+    assert {(p["name"], p["_source"]) for p in vendors} == {("Cloudflare", "official"), ("Fastly", "bundled")}
+    assert any("community plugin 'Fastly'" in w for w in plugin_loader.detection_warnings)
+
+
+@pytest.mark.parametrize("extra, problem", [
+    ("  - header: server\n    regex: \"(a+)+$\"\n", "repeats inside a repetition"),
+    ("  - header: server\n    regex: \"(x)\\\\1\"\n", "backreference"),
+])
+def test_unsafe_vendor_plugins_are_never_loaded(tmp_path, monkeypatch, extra, problem):
+    folder = tmp_path / "official" / "wafmap"
+    folder.mkdir(parents=True)
+    text = vendor_text().replace("patterns:\n  - header: x-example-edge\n", "patterns:\n  - header: x-example-edge\n" + extra)
+    (folder / "example-edge.yaml").write_text(text, encoding="utf-8")
+    monkeypatch.setattr(updates, "plugins_dir", lambda source: tmp_path / source)
+    names = {p["name"] for p in plugin_loader.load_detection_plugins()}
+    assert "Example Edge" not in names and "Cloudflare" in names
+    assert any(problem in w for w in plugin_loader.detection_warnings)
+
+
+def test_a_download_equal_to_the_bundled_copy_is_skipped_quietly(site):
+    # Bundled plugins are a snapshot of the official ones, so after an update most downloads are
+    # the same plugin at the same version: no warning for each of them.
+    same = vendor_text(pid="cloudflare", name="Cloudflare", version="0.0.0")
+    site.add(pid="cloudflare", text=same, kind="detection", version="0.0.0")
+    site.write()
+    assert update("--from", str(site.root)).exit_code == 0
+    vendors = [p for p in plugin_loader.load_detection_plugins() if p["name"] == "Cloudflare"]
+    assert len(vendors) == 1 and vendors[0]["_source"] == "bundled"
+    assert not plugin_loader.detection_warnings

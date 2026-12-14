@@ -1,5 +1,0 @@
-name: "Fortinet FortiWeb"
-type: "waf"
-# Session cookie fingerprint from wafw00f.
-cookies:
-  - "FORTIWAFSID"

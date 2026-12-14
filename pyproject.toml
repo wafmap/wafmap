@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wafmap"
-version = "1.1.2"
+version = "1.2.0"
 description = "Check what your web perimeter actually enforces: the CDN, WAF and bot protection in front of a site, which attack payloads it stops, and whether it rate-limits."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -66,5 +66,5 @@ include = ["wafmap*"]
 
 [tool.setuptools.package-data]
 "wafmap.config" = ["*.json"]
-"wafmap.plugins" = ["attacks/*.yaml", "detection/*.yaml"]
+"wafmap.plugins" = ["attacks/*.yaml", "detection/*.yaml", "hub-snapshot.json", "LICENSE"]
 "wafmap" = ["static/brand/*"]

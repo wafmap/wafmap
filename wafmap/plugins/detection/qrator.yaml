@@ -1,3 +1,12 @@
+schema_version: "1"
+id: qrator
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Qrator Labs, a CDN / edge network, from its response headers, cookies and block page."
+references:
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/qrator.py"
 name: "Qrator Labs"
 # DDoS-mitigation reverse proxy with an optional WAF, like DDoS-Guard; a WAF is not assumed.
 type: "cdn"

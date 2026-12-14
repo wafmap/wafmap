@@ -1,0 +1,33 @@
+schema_version: "1"
+id: prototype-pollution
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+references:
+  - "https://portswigger.net/web-security/prototype-pollution/server-side"
+  - "https://cheatsheetseries.owasp.org/cheatsheets/Prototype_Pollution_Prevention_Cheat_Sheet.html"
+  - "https://cwe.mitre.org/data/definitions/1321.html"
+min_wafmap_version: "1.1.0"
+tags: [javascript, nodejs]
+
+name: PROTOTYPE_POLLUTION
+description: >
+  JSON that sets properties on __proto__ or constructor.prototype, the way server-side
+  prototype pollution changes every object in a JavaScript application. The property
+  set is a harmless marker.
+cwe: "Prototype Pollution (CWE-1321)"
+mitre_ttps:
+  - "T1190: Exploit Public-Facing Application"
+request:
+  method: GET
+  param: "q"
+payloads:
+  - id: proto_json
+    payload: '{"__proto__": {"wafmap_marker": "1"}}'
+    description: Sets a property on Object.prototype through __proto__
+  - id: constructor_json
+    payload: '{"constructor": {"prototype": {"wafmap_marker": "1"}}}'
+    description: Sets the same property through constructor.prototype
+  - id: proto_bracket
+    payload: "__proto__[wafmap_marker]=1"
+    description: The bracket form many query-string parsers turn into nested objects

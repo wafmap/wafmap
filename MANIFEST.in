@@ -3,3 +3,5 @@ recursive-include wafmap/config *.json
 recursive-include wafmap/plugins/attacks *.yaml
 recursive-include wafmap/plugins/detection *.yaml
 recursive-include wafmap/static *
+include wafmap/plugins/hub-snapshot.json
+include wafmap/plugins/LICENSE

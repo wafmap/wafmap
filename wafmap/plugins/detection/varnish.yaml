@@ -1,3 +1,13 @@
+schema_version: "1"
+id: varnish
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Varnish, edge or load-balancing infrastructure, from its response headers."
+references:
+  - "https://www.varnish.org/docs/tutorials/logging-cache-hits-misses-varnish/"
+  - "https://github.com/enthec/webappanalyzer/blob/main/src/technologies/v.json"
 name: "Varnish"
 type: "other"
 # Fastly also sends "Via: 1.1 varnish" and X-Varnish, so neither alone means

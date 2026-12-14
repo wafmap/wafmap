@@ -1,3 +1,12 @@
+schema_version: "1"
+id: chinacache
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects ChinaCache, a CDN / edge network, from its response headers and DNS names."
+references:
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/chinacache.py"
 name: "ChinaCache"
 type: "cdn"
 patterns:

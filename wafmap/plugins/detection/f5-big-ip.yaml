@@ -1,0 +1,26 @@
+schema_version: "1"
+id: f5-big-ip
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects F5 BIG-IP, edge or load-balancing infrastructure, from its response headers and cookies."
+references:
+  - "https://techdocs.f5.com/en-us/bigip-16-1-0/big-ip-local-traffic-management-profiles-reference/session-persistence-profiles.html"
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/f5bigipltm.py"
+  - "https://github.com/enthec/webappanalyzer/blob/main/src/technologies/f.json"
+name: "F5 BIG-IP"
+# Load balancer / ADC. Its WAF module is detected separately as F5 BIG-IP ASM.
+type: "other"
+patterns:
+  - header: "server"
+    regex: "big-?ip"
+  - header: "x-cnection"
+cookies:
+  # LTM persistence and APM session cookies (ASM/Advanced WAF: see f5_big_ip_asm.yaml)
+  - "BIGipServer*"
+  - "F5_ST"
+  - "MRHSession"
+  - "LastMRH_Session"
+  - "F5_fullWT"
+  - "F5_HT_shrinked"

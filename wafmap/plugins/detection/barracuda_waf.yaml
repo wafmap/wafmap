@@ -1,9 +1,0 @@
-name: "Barracuda WAF"
-type: "waf"
-# Cookie fingerprints from wafw00f.
-cookies:
-  - "barra_counter_session"
-  - "BNI__BARRACUDA_LB_COOKIE"
-  - "BNI_persistence"
-  - "BNIS_*"
-  - "BNES_*"

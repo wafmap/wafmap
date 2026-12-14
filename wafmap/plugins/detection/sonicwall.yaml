@@ -1,3 +1,12 @@
+schema_version: "1"
+id: sonicwall
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects SonicWall, edge or load-balancing infrastructure, from its response headers."
+references:
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/sonicwall.py"
 name: "SonicWall"
 # Server banner fingerprint from wafw00f. A SonicWall appliance in front of a
 # site does not prove it filters web attacks, so it is not typed as a WAF.

@@ -1,0 +1,15 @@
+schema_version: "1"
+id: link11-secure-cdn
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Link11 Secure CDN, a CDN / edge network, from its DNS names."
+references:
+  - "https://docs.link11.com/product-guides/secure-cdn/setup"
+name: "Link11 Secure CDN"
+type: "cdn"
+cname:
+  # 'point to the Link11 provided CNAME e.g. "a1724431.l11cdn.net"':
+  # https://docs.link11.com/product-guides/secure-cdn/setup
+  - "l11cdn.net"

@@ -1,0 +1,19 @@
+schema_version: "1"
+id: fly-io
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Fly.io, edge or load-balancing infrastructure, from its response headers and DNS names."
+references:
+  - "https://docs.fly.io/networking/custom-domain"
+  - "https://community.fly.io/t/fly-response-headers/4719"
+  - "https://github.com/enthec/webappanalyzer/blob/main/src/technologies/f.json"
+name: "Fly.io"
+type: "other"
+patterns:
+  - header: "fly-request-id"
+  - header: "server"
+    regex: "^fly/"
+cname:
+  - "fly.dev"

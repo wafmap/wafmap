@@ -1,0 +1,22 @@
+schema_version: "1"
+id: predictable-resource
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.1.0"
+references:
+  - "https://cwe.mitre.org/data/definitions/552.html"
+name: "PREDICTABLE_RESOURCE"
+description: >
+  Requests hidden VCS file.
+cwe: "Files Accessible to External Parties (CWE-552)"
+mitre_ttps:
+  - "T1595: Active Scanning"
+  - "T1083: File and Directory Discovery"
+request:
+  method: GET
+  location: path
+payloads:
+  - id: predictable_resource
+    payload: "/.git/config"
+    description: Requests hidden VCS file.

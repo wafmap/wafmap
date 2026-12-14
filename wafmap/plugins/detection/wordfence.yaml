@@ -1,3 +1,12 @@
+schema_version: "1"
+id: wordfence
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Wordfence, a web application firewall, from its block page."
+references:
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/wordfence.py"
 name: "Wordfence"
 # WordPress plugin WAF; only identifiable from its block page.
 type: "waf"

@@ -1,0 +1,15 @@
+schema_version: "1"
+id: nsfocus-waf
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects NSFOCUS WAF, a web application firewall, from its response headers."
+references:
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/nsfocus.py"
+name: "NSFOCUS WAF"
+# Server banner fingerprint from wafw00f.
+type: "waf"
+patterns:
+  - header: "server"
+    contains: "nsfocus"

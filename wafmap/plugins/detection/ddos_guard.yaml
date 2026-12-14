@@ -1,6 +1,0 @@
-name: "DDoS-Guard"
-# DDoS-protection reverse proxy; a WAF is not assumed.
-type: "cdn"
-patterns:
-  - header: "server"
-    contains: "ddos-guard"

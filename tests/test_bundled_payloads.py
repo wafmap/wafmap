@@ -12,6 +12,8 @@ RESERVED_SUFFIXES = (".invalid", ".test", ".example", ".localhost", ".local", ".
                      ".example.com", ".example.net", ".example.org")
 RESERVED_NAMES = {"localhost", "example.com", "example.net", "example.org"}
 URL_HOST = re.compile(r"(?i)\b[a-z][a-z0-9+.-]{1,15}:[/\\]+(?:[^\s/@?#\\]*@)?(\[[^\]\s]*\]|[^\s/:?#'\"<>\\@]+)")
+# An XML namespace name (xmlns="http://www.w3.org/...") identifies a vocabulary; parsers never fetch it.
+XMLNS = re.compile(r"""\bxmlns(?::[\w.-]+)?\s*=\s*(["'])[^"'\s<>]*\1""")
 DESTRUCTIVE = re.compile(
     r"(?i)\bdrop\s+(table|database|schema|user)\b|\btruncate\s+table\b|\bdelete\s+from\b"
     r"|\bupdate\s+\w+\s+set\b|\binsert\s+into\b|\balter\s+table\b|\brm\s+-[a-z]*[rf]"
@@ -49,7 +51,7 @@ def reserved(host):
 
 @pytest.mark.parametrize("text", list(sent_strings()))
 def test_bundled_payloads_contact_no_real_host(text):
-    hosts = [m.group(1) for m in URL_HOST.finditer(text)]
+    hosts = [m.group(1) for m in URL_HOST.finditer(XMLNS.sub(" ", text))]
     assert all(reserved(host) for host in hosts), f"use wafmap.invalid instead of {hosts}"
 
 

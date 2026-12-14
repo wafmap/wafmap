@@ -1,3 +1,14 @@
+schema_version: "1"
+id: datadome
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects DataDome, a bot-protection service, from its response headers, cookies and block page."
+references:
+  - "https://docs.datadome.co/docs/cookie-session-storage"
+  - "https://docs.datadome.co/docs/javascript-tag"
+  - "https://github.com/enthec/webappanalyzer/blob/main/src/technologies/d.json"
 name: "DataDome"
 type: "bot"
 patterns:

@@ -117,8 +117,8 @@ Every command has a short alias: `d`, `sig` and `rl`.
 | `discover` | Identifies vendors from response headers, cookies, DNS and IP ranges. Each vendor is graded *confirmed* or *possible*. | 1 (2 with `--probe`) |
 | `signatures` | Sends each attack payload and reports **blocked**, **got through** or **reached app** (the app returned an error, so it may be vulnerable). A connection the site closes without answering counts as possibly blocked, since some WAFs block by dropping, but only if the site still answers a normal request straight after. If the site rate-limits and says how long to wait, wafmap waits and sends the payload again. A payload is never sent on to another site: wafmap follows a redirect only to the hosts the site's normal request was redirected to, and reports any other redirect as an error. | One per payload |
 | `rate-limit` | Sends requests at a fixed rate and reports when, if ever, the site starts limiting them, with an estimated limit such as "about 5 requests per 10 s". A run at `--rps 1` shows whether the site counts over a longer period. Capped at 50 per second and 60 seconds. | rps × window |
-| `plugins update` | Downloads the latest signed attack plugins from the [wafmap Hub](https://hub.wafmap.com). See [Updating plugins](#updating-plugins). | One per plugin file, to hub.wafmap.com only |
-| `plugins list` | Lists every attack plugin wafmap would load, with its version and where it comes from. | None |
+| `plugins update` | Downloads the latest signed attack and vendor plugins from the [wafmap Hub](https://hub.wafmap.com). See [Updating plugins](#updating-plugins). | One per plugin file, to hub.wafmap.com only |
+| `plugins list` | Lists every attack and vendor plugin wafmap would load, with its version and where it comes from. | None |
 | `plugins validate` | Checks plugin files against the [plugin standard](#plugin-metadata) and reports every problem. | None |
 
 <!-- vendors:start (generated from wafmap/plugins/detection; tests/test_discovery.py checks it) -->
@@ -145,7 +145,7 @@ Useful options:
 | `-d` | `discover` | Show raw headers, cookies, DNS answers and the probe's response |
 | `-p` | `discover` | Send one test request to see whether a WAF blocks it |
 | `-i FILE` | `discover` | Check every site in FILE (one per line, `#` for comments, `-` for standard input), one row per site. Passive only, so no `--probe` |
-| `-u random` | `discover`, `signatures` | Send a real browser User-Agent instead of the default, which names wafmap and its version (`wafmap-1.1.2`) |
+| `-u random` | `discover`, `signatures` | Send a real browser User-Agent instead of the default, which names wafmap and its version (`wafmap-1.2.0`) |
 | `--only SQL_Injection,XSS_INLINE` | `signatures` | Run only these attack categories |
 | `--delay 2` | `signatures` | Pause 2 s between payloads, for sites that rate-limit |
 | `--source bundled` | `signatures`, `plugins list` | Use only the plugins that came with this wafmap version (and `--plugins` folders), not downloaded ones, so a run matches anyone else's on the same version |
@@ -217,14 +217,14 @@ It opens in your browser at `http://127.0.0.1:8000` (or the next free port, up t
 
 ## Writing plugins
 
-wafmap's knowledge lives in YAML files, so you can add a vendor or an attack category without touching Python.
+wafmap's knowledge lives in YAML files, so you can add a vendor or an attack category without touching Python. Every plugin lives in the [wafmap Hub](https://github.com/wafmap/wafmap-hub): the plugins bundled with each release are a copy of its official folder, and `wafmap plugins update` brings newer ones. Bundled plugins are licensed under Apache-2.0, like everything in the Hub.
 
 If wafmap misses a vendor and you'd rather not write the plugin, [report it](https://github.com/wafmap/wafmap/issues/new?template=missing-vendor.yml). Include the output of `wafmap discover <site> -v -d` and a source for the signal that identifies the vendor.
 
-| Plugin | Folder | Purpose |
-|---|---|---|
-| Detection | `wafmap/plugins/detection/` | Recognise a CDN, WAF or bot-protection vendor |
-| Attack | `wafmap/plugins/attacks/` | A category of payloads for `signatures` |
+| Plugin | Purpose |
+|---|---|
+| Detection | Recognise a CDN, WAF or bot-protection vendor |
+| Attack | A category of payloads for `signatures` |
 
 ### Detection plugin
 
@@ -250,10 +250,13 @@ block_page:                       # how the vendor's block page looks
     - "Request blocked by Example Edge"
   body_regex:                     # for IDs with a vendor-specific shape
     - "Incident #[0-9a-f]{8}-[0-9a-f]{4}"
+ip_ranges:                        # optional (1.2.0+): the vendor's published edge networks
+  - "<a network from the vendor's IP list, such as 104.16.0.0/13>"
 ```
 
 - **Cite your sources.** Use signals from the vendor's documentation or well-known fingerprints, and note where each one comes from. Leave a signal out rather than guess.
 - **Mark generic signals `weight: weak`.** A vendor is *confirmed* by one strong signal or two different weak ones.
+- **Keep regular expressions simple.** They run against every site, so wafmap refuses a plugin whose `regex` or `body_regex` is over 200 characters, uses a backreference, or repeats inside a repetition (such as `(a+)+`). `ip_ranges` must be public networks no broader than a /8 (IPv4) or /16 (IPv6). These limits apply to every plugin wafmap loads, whatever its source.
 - **Pick the right `type`.** A CDN is never reported as a WAF unless its block page is seen. A cloud WAF that is also the site's edge network, proxying and caching every request (as Imperva and Sucuri do), keeps `type: "waf"` and adds `edge: true`, so it shows under both CDN and WAF.
 
 ### Attack plugin
@@ -325,10 +328,9 @@ Test attack plugins only against a site you are authorised to test, such as your
 
 ### Share it
 
-- **An attack category:** add it to the [wafmap Hub](https://hub.wafmap.com), the catalogue of community attack plugins, with a pull request to [wafmap/wafmap-hub](https://github.com/wafmap/wafmap-hub) ([how to contribute](https://github.com/wafmap/wafmap-hub/blob/main/CONTRIBUTING.md)). Every plugin is checked and reviewed before it is added, and anyone can load it with `--plugins`.
-- **A vendor:** use the [missing vendor form](https://github.com/wafmap/wafmap/issues/new?template=missing-vendor.yml). Vendor detection is part of wafmap itself.
+Add it to the [wafmap Hub](https://hub.wafmap.com) with a pull request to [wafmap/wafmap-hub](https://github.com/wafmap/wafmap-hub) ([how to contribute](https://github.com/wafmap/wafmap-hub/blob/main/CONTRIBUTING.md)), whether it is an attack category or a vendor. Every plugin is checked and reviewed before it is added; anyone can then get it with `wafmap plugins update --community`, or load it with `--plugins`.
 
-wafmap itself doesn't accept pull requests for now. To suggest an attack category for the plugins bundled with wafmap, open an issue that names it and links public sources for its payloads, rather than pasting your plugin file. The maintainer writes the plugin from that.
+wafmap itself doesn't accept pull requests for now. If you'd rather not write the plugin, use the [missing vendor form](https://github.com/wafmap/wafmap/issues/new?template=missing-vendor.yml) for a vendor, or open an issue that names an attack category and links public sources for its payloads.
 
 ## Development
 
@@ -363,3 +365,5 @@ wafmap is licensed under the [Functional Source License, Version 1.1, ALv2 Futur
 - **Becomes Apache-2.0:** each version can also be used under the Apache License 2.0 two years after its release.
 
 Version 1.0.0rc1 was published under GNU GPL v3 and stays under that licence.
+
+The plugins bundled with wafmap (`wafmap/plugins/attacks/` and `wafmap/plugins/detection/`) come from the [wafmap Hub](https://github.com/wafmap/wafmap-hub) and are licensed under the [Apache License 2.0](wafmap/plugins/LICENSE).

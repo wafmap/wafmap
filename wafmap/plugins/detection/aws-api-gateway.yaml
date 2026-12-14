@@ -1,0 +1,21 @@
+schema_version: "1"
+id: aws-api-gateway
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Amazon API Gateway, edge or load-balancing infrastructure, from its response headers."
+references:
+  - "https://docs.aws.amazon.com/apigateway/latest/developerguide/set-up-access-logging.html"
+  - "https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-test-cors.html"
+  - "https://http.dev/x-amzn-remapped"
+name: "Amazon API Gateway"
+type: "other"
+# Request-ID headers API Gateway adds to its responses, shown in AWS's guide to finding
+# them: https://repost.aws/knowledge-center/collect-api-gateway-extended-request-ids
+# x-amzn-RequestId and x-amzn-ErrorType are left out: other AWS services send them too.
+patterns:
+  # REST APIs (the extended request ID).
+  - header: "x-amz-apigw-id"
+  # HTTP APIs.
+  - header: "apigw-requestid"

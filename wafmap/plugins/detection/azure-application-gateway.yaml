@@ -1,0 +1,20 @@
+schema_version: "1"
+id: azure-application-gateway
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Azure Application Gateway, edge or load-balancing infrastructure, from its response headers and block page."
+references:
+  - "https://learn.microsoft.com/en-us/answers/questions/137031/azure-application-gateway-proxy-disclosure"
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/applicationgateway.py"
+name: "Azure Application Gateway"
+# Load balancer; its optional WAF is only reported when it blocks a request.
+type: "other"
+patterns:
+  - header: "server"
+    contains: "microsoft-azure-application-gateway"
+block_page:
+  status: [403]
+  body:
+    - "Microsoft-Azure-Application-Gateway"

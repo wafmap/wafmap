@@ -1,3 +1,12 @@
+schema_version: "1"
+id: radware
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Radware, a web application firewall, from its response headers and block page."
+references:
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/radware.py"
 name: "Radware"
 # Radware AppWall / Cloud WAF; fingerprints from wafw00f.
 type: "waf"

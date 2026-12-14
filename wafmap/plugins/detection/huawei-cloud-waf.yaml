@@ -1,0 +1,34 @@
+schema_version: "1"
+id: huawei-cloud-waf
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Huawei Cloud WAF, a web application firewall, from its response headers, cookies, DNS names and block page."
+references:
+  - "https://support.huaweicloud.com/intl/en-us/waf_faq/waf_01_0347.html"
+  - "https://support.huaweicloud.com/intl/en-us/usermanual-waf/waf_01_0002.html"
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/huaweicloud.py"
+name: "Huawei Cloud WAF"
+type: "waf"
+patterns:
+  # wafw00f's huaweicloud.py.
+  - header: "server"
+    contains: "HuaweiCloudWAF"
+cookies:
+  # "WAF inserts fields such as HWWAFSESID (session ID) and HWWAFSESTIME (session timestamp)":
+  # https://support.huaweicloud.com/intl/en-us/waf_faq/waf_01_0347.html
+  - "HWWAFSESID"
+  - "HWWAFSESTIME"
+cname:
+  # "the WAF CNAME record is xxxxxxxdc1b71f718f233caf77.waf.huaweicloud.com":
+  # https://support.huaweicloud.com/intl/en-us/usermanual-waf/waf_01_0002.html
+  - "waf.huaweicloud.com"
+block_page:
+  # "The default HTTP return code is 418":
+  # https://support.huaweicloud.com/intl/en-us/usermanual-waf/waf_01_0154.html
+  # Body text of the default page, from wafw00f's huaweicloud.py.
+  status: [418]
+  body:
+    - "hwclouds.com"
+    - "hws_security@"

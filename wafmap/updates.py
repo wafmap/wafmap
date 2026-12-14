@@ -1,5 +1,5 @@
 """
-Plugin updates: `wafmap plugins update` downloads attack plugins from the wafmap Hub into a
+Plugin updates: `wafmap plugins update` downloads attack and vendor-detection plugins from the wafmap Hub into a
 per-user folder, next to (never over) the plugins bundled with wafmap.
 
 Trust comes from a signature, not from the download: the Hub publishes `index.json`, which lists
@@ -34,6 +34,7 @@ STATE_NAME = "state.json"
 DATA_ENV = "WAFMAP_DATA_DIR"
 HINT_ENV = "WAFMAP_NO_UPDATE_HINT"
 
+KINDS = ("attack", "detection")
 OFFICIAL = "official"
 COMMUNITY = "community"
 SOURCES = (OFFICIAL, COMMUNITY)
@@ -114,6 +115,7 @@ class Entry:
     version: str
     sha256: str
     source: str
+    kind: str = "attack"  # "attack" or "detection", as the index says; the file must agree
     min_wafmap_version: Optional[str] = None
     schema_version: Optional[str] = None
 
@@ -212,9 +214,12 @@ def _entry(item) -> Optional[Entry]:
         return None
     if source not in SOURCES or (source == OFFICIAL) != (author == OFFICIAL_AUTHOR):
         return None
+    kind = item.get("kind")
+    if kind not in KINDS:
+        return None
     minimum = item.get("min_wafmap_version")
     schema = item.get("schema_version")
-    return Entry(path, author, pid, version, digest, source,
+    return Entry(path, author, pid, version, digest, source, kind,
                  minimum if isinstance(minimum, str) else None, schema if isinstance(schema, str) else None)
 
 
@@ -343,7 +348,7 @@ def install(fetcher: Fetcher, plan: Plan) -> Plan:
             plugin, problem = _read_plugin(str(target))
             findings = [] if problem else plugin_schema.check_plugin(plugin, strict=True)
             errors = [f["message"] for f in findings if f["level"] == plugin_schema.ERROR]
-            if problem or errors or plugin_schema.plugin_kind(plugin) != "attack" \
+            if problem or errors or plugin_schema.plugin_kind(plugin) != entry.kind \
                     or plugin.get("id") != entry.id or str(plugin.get("version")) != entry.version:
                 target.unlink()
                 plan.skipped.append(path)

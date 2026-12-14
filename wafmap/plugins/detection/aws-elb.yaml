@@ -1,0 +1,23 @@
+schema_version: "1"
+id: aws-elb
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects AWS Elastic Load Balancing, edge or load-balancing infrastructure, from its response headers, cookies and DNS names."
+references:
+  - "https://docs.aws.amazon.com/elasticloadbalancing/latest/application/edit-target-group-attributes.html#sticky-sessions"
+  - "https://docs.aws.amazon.com/elasticloadbalancing/latest/classic/using-domain-names-with-elb.html"
+  - "https://github.com/enthec/webappanalyzer/blob/main/src/technologies/a.json"
+name: "AWS Elastic Load Balancing"
+# ALB/ELB; AWS WAF is often attached here but is not assumed.
+type: "other"
+patterns:
+  - header: "server"
+    contains: "awselb"
+cookies:
+  - "AWSALB"
+  - "AWSALBCORS"
+  - "AWSELB"
+cname:
+  - "elb.amazonaws.com"

@@ -1,7 +1,0 @@
-name: "Oracle WAF"
-type: "waf"
-# Oracle Cloud WAF (edge) is the former Zenedge; fingerprints from wafw00f.
-patterns:
-  - header: "server"
-    contains: "zenedge"
-  - header: "x-zen-fury"

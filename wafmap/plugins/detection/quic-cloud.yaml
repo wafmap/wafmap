@@ -1,0 +1,14 @@
+schema_version: "1"
+id: quic-cloud
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects QUIC.cloud, a CDN / edge network, from its response headers."
+references:
+  - "https://docs.quic.cloud/faq/"
+name: "QUIC.cloud"
+# x-qc-pop: present when served through a QUIC.cloud PoP (docs.quic.cloud/faq).
+type: "cdn"
+patterns:
+  - header: "x-qc-pop"

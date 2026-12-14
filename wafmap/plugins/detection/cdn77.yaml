@@ -1,3 +1,14 @@
+schema_version: "1"
+id: cdn77
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects CDN77, a CDN / edge network, from its response headers and DNS names."
+references:
+  - "https://client.cdn77.com/support/knowledgebase/caching-and-http-headers/headers-added-by-cdn77"
+  - "https://client.cdn77.com/support/knowledgebase/introduction-to-cdn/getting-started"
+  - "https://github.com/enthec/webappanalyzer/blob/main/src/technologies/c.json"
 name: "CDN77"
 type: "cdn"
 patterns:

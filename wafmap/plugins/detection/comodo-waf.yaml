@@ -1,0 +1,15 @@
+schema_version: "1"
+id: comodo-waf
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Comodo WAF, a web application firewall, from its response headers."
+references:
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/comodo.py"
+name: "Comodo WAF"
+# Comodo cWatch; server banner fingerprint from wafw00f.
+type: "waf"
+patterns:
+  - header: "server"
+    contains: "protected by comodo waf"

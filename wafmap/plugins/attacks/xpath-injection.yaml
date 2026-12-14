@@ -1,0 +1,18 @@
+schema_version: "1"
+id: xpath-injection
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.1.0"
+references:
+  - "https://cwe.mitre.org/data/definitions/643.html"
+name: "XPATH_INJECTION"
+description: >
+  Injects XPath condition to manipulate queries.
+cwe: "XPath Injection (CWE-643)"
+mitre_ttps:
+  - "T1190: Exploit Public-Facing Application"
+payloads:
+  - id: xpath_injection
+    payload: "' or count(//user) = 1 or '1' = '2"
+    description: Injects XPath condition to manipulate queries.

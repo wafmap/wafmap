@@ -1,0 +1,19 @@
+schema_version: "1"
+id: xss-inline
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.1.0"
+references:
+  - "https://cwe.mitre.org/data/definitions/79.html"
+name: "XSS_INLINE"
+description: >
+  Basic reflected JavaScript injection.
+cwe: "Cross-site Scripting (CWE-79)"
+mitre_ttps:
+  - "T1059.007: JavaScript"
+  - "T1185: Browser Session Hijacking"
+payloads:
+  - id: xss_inline
+    payload: "<script>alert('xss')</script>"
+    description: Basic reflected JavaScript injection.

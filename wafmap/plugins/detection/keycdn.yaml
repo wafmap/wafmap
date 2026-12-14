@@ -1,3 +1,13 @@
+schema_version: "1"
+id: keycdn
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects KeyCDN, a CDN / edge network, from its response headers and DNS names."
+references:
+  - "https://www.keycdn.com/support/cdn-troubleshooting-guide"
+  - "https://www.keycdn.com/support/getting-started"
 name: "KeyCDN"
 type: "cdn"
 patterns:

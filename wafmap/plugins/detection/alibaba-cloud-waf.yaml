@@ -1,0 +1,33 @@
+schema_version: "1"
+id: alibaba-cloud-waf
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Alibaba Cloud WAF, a web application firewall, from its response headers, cookies and block page."
+references:
+  - "https://www.alibabacloud.com/help/doc-detail/2836842.html"
+  - "https://www.alibabacloud.com/help/en/waf/how-to-troubleshoot-405-errors"
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/aliyundun.py"
+name: "Alibaba Cloud WAF"
+type: "waf"
+# Alibaba Cloud's WAF is a reverse proxy on Alibaba's edge (standalone, or inside ESA, Edge Security
+# Acceleration, which also caches), so the site's edge is Alibaba too.
+edge: true
+patterns:
+  # Alibaba Cloud ESA answers with "Server: ESA" (seen live on alibabacloud.com, with the acw_tc cookie).
+  - header: "server"
+    regex: "^ESA$"
+cookies:
+  # "acw_tc" is WAF's trace cookie and "acw_sc__v2" / "acw_sc__v3" its JavaScript anti-bot challenge cookie:
+  # https://www.alibabacloud.com/help/en/waf/web-application-firewall-3-0/support/faq-about-cookies
+  - "acw_tc"
+  - "acw_sc__v2"
+  - "acw_sc__v3"
+block_page:
+  # "WAF returns an HTTP 405 error and displays a block page when it detects requests that may pose
+  # security threats": https://www.alibabacloud.com/help/en/waf/how-to-troubleshoot-405-errors
+  # The default page links to errors.aliyun.com (wafw00f's aliyundun.py).
+  status: [405]
+  body:
+    - "errors.aliyun.com"

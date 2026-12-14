@@ -15,7 +15,10 @@ plugin written for a newer schema or a newer wafmap), clean_metadata() (drop mal
 optional metadata) and duplicate_warnings().
 """
 
+import ipaddress
 import re
+from re import _constants as _sre  # Python 3.11+: the parsed form of a regular expression
+from re import _parser as _sre_parse
 from typing import Any, Dict, List, Optional, Tuple
 
 SCHEMA_VERSION = "1"  # The plugin schema this wafmap reads. A plugin may say schema_version: "1".
@@ -49,6 +52,14 @@ MAX_AUTHOR = 64
 MAX_DEPTH = 40
 MAX_INT_BITS = 256
 MAX_VALUES = 100_000
+# Detection plugins run against every site's headers, cookies and body, so their regular
+# expressions are limited: short, no backreferences, and nothing that repeats inside a
+# repetition (the shapes that can take exponential time on crafted input).
+MAX_REGEX_CHARS = 200
+MAX_SIGNALS = 100        # per list: patterns, cookies, cname, block_page body / body_regex / headers
+MAX_IP_RANGES = 2000
+MIN_PREFIX = {4: 8, 6: 16}  # no network broader than a /8 (IPv4) or /16 (IPv6)
+_REPEATS = {_sre.MAX_REPEAT, _sre.MIN_REPEAT, getattr(_sre, "POSSESSIVE_REPEAT", _sre.MAX_REPEAT)}
 
 
 def structure_problem(data: Any) -> Optional[str]:
@@ -94,7 +105,7 @@ def plugin_kind(plugin: Any) -> str:
         return "unknown"
     if "payloads" in plugin:
         return "attack"
-    if any(key in plugin for key in ("patterns", "cname", "cookies", "block_page", "type")):
+    if any(key in plugin for key in ("patterns", "cname", "cookies", "block_page", "type", "ip_ranges")):
         return "detection"
     return "unknown"
 
@@ -308,6 +319,96 @@ def _check_attack(plugin: dict, out: List[dict]) -> None:
         _check_cve(payload.get("cve"), f"{where}.cve", out)
 
 
+def _regex_shape(items: Any, inside_repeat: bool) -> Optional[str]:
+    for op, av in items:
+        if op in (_sre.GROUPREF, _sre.GROUPREF_EXISTS):
+            return "uses a backreference"
+        if op in _REPEATS:
+            low, high, sub = av
+            repeats = high == _sre.MAXREPEAT or high > 1
+            if repeats and inside_repeat:
+                return "repeats inside a repetition, which can take very long on some input"
+            problem = _regex_shape(sub, inside_repeat or repeats)
+        elif op == _sre.SUBPATTERN:
+            problem = _regex_shape(av[-1], inside_repeat)
+        elif op == _sre.BRANCH:
+            if inside_repeat:
+                return "has alternatives inside a repetition, which can take very long on some input"
+            problem = next((p for p in (_regex_shape(b, inside_repeat) for b in av[1]) if p), None)
+        elif op in (_sre.ASSERT, _sre.ASSERT_NOT):
+            problem = _regex_shape(av[1], inside_repeat)
+        elif op == getattr(_sre, "ATOMIC_GROUP", None):
+            problem = _regex_shape(av, inside_repeat)
+        else:
+            problem = None
+        if problem:
+            return problem
+    return None
+
+
+def regex_problem(text: Any) -> Optional[str]:
+    """Why a detection plugin's regular expression is refused, or None when it is safe to run."""
+    text = str(text)
+    if len(text) > MAX_REGEX_CHARS:
+        return f"is longer than {MAX_REGEX_CHARS} characters"
+    try:
+        re.compile(text)
+        parsed = _sre_parse.parse(text)
+    except (re.error, RecursionError, OverflowError, ValueError) as exc:
+        return f"isn't a valid regular expression ({exc}); it never matches"
+    try:
+        return _regex_shape(parsed, False)
+    except RecursionError:
+        return "is nested too deeply"
+
+
+def ip_range_problem(value: Any) -> Optional[str]:
+    """Why one ip_ranges entry is refused, or None."""
+    if not isinstance(value, str):
+        return "must be text such as 104.16.0.0/13"
+    try:
+        net = ipaddress.ip_network(value.strip(), strict=False)
+    except ValueError:
+        return f"'{value}' isn't an IP network"
+    if not net.is_global:
+        return f"'{value}' isn't a public network"
+    if net.prefixlen < MIN_PREFIX[net.version]:
+        return f"'{value}' is broader than /{MIN_PREFIX[net.version]}, so it would match unrelated sites"
+    return None
+
+
+def detection_load_problem(plugin: dict) -> Optional[str]:
+    """The first reason the engine refuses to load a detection plugin: an unsafe regular
+    expression, a bad IP range or too many signals. Checked on every load, for bundled,
+    downloaded and local plugins alike."""
+    block = plugin.get("block_page") if isinstance(plugin.get("block_page"), dict) else {}
+    lists = {"patterns": plugin.get("patterns"), "cookies": plugin.get("cookies"), "cname": plugin.get("cname"),
+             "block_page.body": block.get("body"), "block_page.body_regex": block.get("body_regex"),
+             "block_page.headers": block.get("headers"), "ip_ranges": plugin.get("ip_ranges")}
+    for key, items in lists.items():
+        if isinstance(items, list) and len(items) > (MAX_IP_RANGES if key == "ip_ranges" else MAX_SIGNALS):
+            return f"{key} has more than {MAX_IP_RANGES if key == 'ip_ranges' else MAX_SIGNALS} entries"
+    for key in ("patterns", "block_page.headers"):
+        for index, pattern in enumerate(lists[key] if isinstance(lists[key], list) else []):
+            if isinstance(pattern, dict) and "regex" in pattern:
+                problem = regex_problem(pattern["regex"])
+                if problem:
+                    return f"{key}[{index}].regex {problem}"
+    for index, pattern in enumerate(lists["block_page.body_regex"] if isinstance(lists["block_page.body_regex"], list) else []):
+        problem = regex_problem(pattern)
+        if problem:
+            return f"block_page.body_regex[{index}] {problem}"
+    ranges = plugin.get("ip_ranges")
+    if ranges is not None:
+        if not isinstance(ranges, list):
+            return "ip_ranges must be a list of networks"
+        for index, value in enumerate(ranges):
+            problem = ip_range_problem(value)
+            if problem:
+                return f"ip_ranges[{index}] {problem}"
+    return None
+
+
 def _check_header_pattern(pattern: Any, where: str, out: List[dict]) -> None:
     if not isinstance(pattern, dict) or not _is_text(pattern.get("header")):
         out.append(finding(ERROR, where, "must be a mapping with a header name"))
@@ -315,10 +416,9 @@ def _check_header_pattern(pattern: Any, where: str, out: List[dict]) -> None:
     if "contains" in pattern and not isinstance(pattern["contains"], (str, int)):
         out.append(finding(ERROR, f"{where}.contains", "must be text"))
     if "regex" in pattern:
-        try:
-            re.compile(str(pattern["regex"]))
-        except (re.error, RecursionError, OverflowError) as exc:
-            out.append(finding(ERROR, f"{where}.regex", f"isn't a valid regular expression ({exc}); it never matches"))
+        problem = regex_problem(pattern["regex"])
+        if problem:
+            out.append(finding(ERROR, f"{where}.regex", f"{problem}; wafmap skips the plugin"))
     if "weight" in pattern and str(pattern["weight"]).lower() not in ("strong", "weak"):
         out.append(finding(WARNING, f"{where}.weight", "must be strong or weak; anything else counts as strong"))
 
@@ -340,6 +440,18 @@ def _check_detection(plugin: dict, out: List[dict]) -> None:
     for key in ("cookies", "cname"):
         if key in plugin and not _text_list(plugin[key]):
             out.append(finding(ERROR, key, "must be a list of text"))
+    ranges = plugin.get("ip_ranges")
+    if ranges is not None:
+        if not isinstance(ranges, list):
+            out.append(finding(ERROR, "ip_ranges", "must be a list of networks such as 104.16.0.0/13"))
+        else:
+            for index, value in enumerate(ranges):
+                problem = ip_range_problem(value)
+                if problem:
+                    out.append(finding(ERROR, f"ip_ranges[{index}]", f"{problem}; wafmap skips the plugin"))
+    limit = detection_load_problem(plugin)
+    if limit and "more than" in limit:
+        out.append(finding(ERROR, limit.split(" ", 1)[0], f"{limit.split(' ', 1)[1]}; wafmap skips the plugin"))
     if "edge" in plugin and not isinstance(plugin["edge"], bool):
         out.append(finding(WARNING, "edge", "should be true or false"))
     block = plugin.get("block_page")
@@ -358,11 +470,9 @@ def _check_detection(plugin: dict, out: List[dict]) -> None:
             out.append(finding(ERROR, "block_page.body_regex", "must be a list of regular expressions"))
             body_regex = []
         for index, pattern in enumerate(body_regex or []):
-            try:
-                re.compile(str(pattern))
-            except (re.error, RecursionError, OverflowError) as exc:
-                out.append(finding(ERROR, f"block_page.body_regex[{index}]",
-                                   f"isn't a valid regular expression ({exc})"))
+            problem = regex_problem(pattern)
+            if problem:
+                out.append(finding(ERROR, f"block_page.body_regex[{index}]", f"{problem}; wafmap skips the plugin"))
         headers = block.get("headers")
         if headers is not None:
             if not isinstance(headers, list):

@@ -200,6 +200,72 @@
     }
    ]
   },
+  "NOSQL_INJECTION": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "Improper Neutralization of Special Elements in Data Query Logic (CWE-943)",
+   "error_signatures": 5,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "operator_ne",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "operator_gt",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "operator_regex",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "where_true",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "where_function",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
   "OTHER_APP_ATTACK": {
    "blocked_statuses": [],
    "cve": [],
@@ -261,6 +327,50 @@
      "id": "predictable_resource",
      "sent_in": [
       "path"
+     ]
+    }
+   ]
+  },
+  "PROTOTYPE_POLLUTION": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "Prototype Pollution (CWE-1321)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "proto_json",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "constructor_json",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "proto_bracket",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
      ]
     }
    ]
@@ -369,6 +479,84 @@
     }
    ]
   },
+  "SSRF": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "Server-Side Request Forgery (CWE-918)",
+   "error_signatures": 0,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application",
+    "T1552.005: Cloud Instance Metadata API"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "cloud_metadata",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "gcp_metadata",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "loopback",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "loopback_ipv6",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "decimal_loopback",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "file_scheme",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
+  },
   "TROJAN_BACKDOOR_SPYWARE": {
    "blocked_statuses": [],
    "cve": [],
@@ -454,6 +642,61 @@
      ]
     }
    ]
+  },
+  "XXE": {
+   "blocked_statuses": [],
+   "cve": [],
+   "cwe": "Improper Restriction of XML External Entity Reference (CWE-611)",
+   "error_signatures": 4,
+   "mitre_ttps": [
+    "T1190: Exploit Public-Facing Application"
+   ],
+   "payloads": [
+    {
+     "cve": [],
+     "id": "external_file",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "external_url",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "parameter_entity",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    },
+    {
+     "cve": [],
+     "id": "xinclude",
+     "sent_in": [
+      "query",
+      "form",
+      "json",
+      "cookie",
+      "header"
+     ]
+    }
+   ]
   }
  },
  "attack_names": [
@@ -464,16 +707,20 @@
   "LDAP_INJECTION",
   "LOG4SHELL",
   "NON_BROWSER_CLIENT",
+  "NOSQL_INJECTION",
   "OTHER_APP_ATTACK",
   "PATH_TRAVERSAL",
   "PREDICTABLE_RESOURCE",
+  "PROTOTYPE_POLLUTION",
   "REMOTE_FILE_INCLUDE",
   "SERVER_SIDE_CODE_INJECTION",
   "SQL_Injection",
+  "SSRF",
   "TROJAN_BACKDOOR_SPYWARE",
   "VULNERABILITY_SCAN",
   "XPATH_INJECTION",
-  "XSS_INLINE"
+  "XSS_INLINE",
+  "XXE"
  ],
  "detection": {
   "AWS CloudFront": {

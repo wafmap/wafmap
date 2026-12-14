@@ -42,7 +42,7 @@ def test_every_bundled_plugin_is_clean():
                     with open(os.path.join(root, name), encoding="utf-8") as f:
                         assert ps.check_plugin(yaml.safe_load(f)) == [], name
                     count += 1
-    assert count == 68
+    assert count == 72
 
 
 def test_a_legacy_plugin_without_metadata_is_fine_unless_strict():
@@ -174,7 +174,7 @@ def test_validate_reports_files_the_engine_would_not_load(tmp_path):
 def test_validate_bundled_plugins_pass():
     result = CliRunner().invoke(_cli(), ["plugins", "validate", BUNDLED])
     assert result.exit_code == 0, result.output
-    assert "68 files checked: 0 errors, 0 warnings." in result.output
+    assert "72 files checked: 0 errors, 0 warnings." in result.output
 
 
 def test_a_payloads_request_is_checked_merged_with_its_plugins():
@@ -242,3 +242,39 @@ def test_metadata_must_match_whole_values_and_payload_ids_must_be_usable():
     for pid in (0, False, [], ""):
         found = ps.check_plugin({"name": "X", "payloads": [{"id": pid, "payload": "x"}]})
         assert ("error", "payloads[0].id") in _levels(found), pid
+
+
+@pytest.mark.parametrize("regex, problem", [
+    ("^cache-[a-z0-9]+-[a-z]{3}", None),
+    ("(^|,)\\s*1\\.1 google\\s*(,|$)", None),
+    ("(?:ab)+", None),
+    ("(a+)+$", "repeats inside a repetition"),
+    ("(a*)*", "repeats inside a repetition"),
+    ("(?:\\d{2})+", "repeats inside a repetition"),
+    ("(a|aa)*b", "alternatives inside a repetition"),
+    ("(x)\\1", "backreference"),
+    ("(?P<a>x)(?P=a)", "backreference"),
+    ("[", "isn't a valid regular expression"),
+    ("a" * 201, "longer than 200"),
+])
+def test_regex_limits(regex, problem):
+    found = ps.regex_problem(regex)
+    assert (found is None) if problem is None else (problem in found)
+
+
+@pytest.mark.parametrize("value, problem", [
+    ("104.16.0.0/13", None), ("2606:4700::/32", None), ("76.76.21.21/32", None),
+    ("10.0.0.0/8", "public"), ("203.0.113.0/24", "public"), ("8.0.0.0/7", "broader"), ("2600::/12", "broader"),
+    ("not-a-network", "isn't an IP network"), (12, "must be text"),
+])
+def test_ip_range_limits(value, problem):
+    found = ps.ip_range_problem(value)
+    assert (found is None) if problem is None else (problem in found)
+
+
+def test_detection_plugins_with_unsafe_signals_fail_validation():
+    plugin = {"name": "X", "type": "cdn", "patterns": [{"header": "server", "regex": "(a+)+"}],
+              "block_page": {"body_regex": ["(x)\\1"]}, "ip_ranges": ["10.0.0.0/8"]}
+    fields = {f["field"] for f in ps.check_plugin(plugin) if f["level"] == "error"}
+    assert {"patterns[0].regex", "block_page.body_regex[0]", "ip_ranges[0]"} <= fields
+    assert ps.detection_load_problem({"name": "X", "cookies": ["c"] * 101}) == "cookies has more than 100 entries"

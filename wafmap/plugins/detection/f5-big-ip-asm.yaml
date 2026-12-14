@@ -1,0 +1,18 @@
+schema_version: "1"
+id: f5-big-ip-asm
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects F5 BIG-IP ASM, a web application firewall, from its cookies and block page."
+references:
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/f5bigipasm.py"
+name: "F5 BIG-IP ASM"
+# BIG-IP Application Security Manager / Advanced WAF module
+type: "waf"
+cookies:
+  - "TS01*"
+block_page:
+  # ASM's default blocking page is often served with HTTP 200.
+  body:
+    - "The requested URL was rejected. Please consult with your administrator."

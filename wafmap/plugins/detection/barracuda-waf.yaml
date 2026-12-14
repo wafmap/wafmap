@@ -1,0 +1,18 @@
+schema_version: "1"
+id: barracuda-waf
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Barracuda WAF, a web application firewall, from its cookies."
+references:
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/barracuda.py"
+name: "Barracuda WAF"
+type: "waf"
+# Cookie fingerprints from wafw00f.
+cookies:
+  - "barra_counter_session"
+  - "BNI__BARRACUDA_LB_COOKIE"
+  - "BNI_persistence"
+  - "BNIS_*"
+  - "BNES_*"

@@ -1,0 +1,16 @@
+schema_version: "1"
+id: ddos-guard
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects DDoS-Guard, a CDN / edge network, from its response headers."
+references:
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/ddosguard.py"
+  - "https://github.com/enthec/webappanalyzer/blob/main/src/technologies/d.json"
+name: "DDoS-Guard"
+# DDoS-protection reverse proxy; a WAF is not assumed.
+type: "cdn"
+patterns:
+  - header: "server"
+    contains: "ddos-guard"

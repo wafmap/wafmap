@@ -1,0 +1,17 @@
+schema_version: "1"
+id: oracle-waf
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Oracle WAF, a web application firewall, from its response headers."
+references:
+  - "https://docs.oracle.com/en-us/iaas/Content/WAF/Reference/httpheaders.htm"
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/zenedge.py"
+name: "Oracle WAF"
+type: "waf"
+# Oracle Cloud WAF (edge) is the former Zenedge; fingerprints from wafw00f.
+patterns:
+  - header: "server"
+    contains: "zenedge"
+  - header: "x-zen-fury"

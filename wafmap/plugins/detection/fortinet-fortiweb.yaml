@@ -1,0 +1,14 @@
+schema_version: "1"
+id: fortinet-fortiweb
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Fortinet FortiWeb, a web application firewall, from its cookies."
+references:
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/fortiweb.py"
+name: "Fortinet FortiWeb"
+type: "waf"
+# Session cookie fingerprint from wafw00f.
+cookies:
+  - "FORTIWAFSID"

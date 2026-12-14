@@ -31,6 +31,8 @@ loaded_index_sequence: Optional[int] = None
 # can't be read, isn't valid YAML or isn't a plugin is skipped with a warning here,
 # so one broken file doesn't stop the others from loading.
 load_warnings: List[str] = []
+# The same, for the last load_detection_plugins() call.
+detection_warnings: List[str] = []
 
 
 def extra_plugin_dirs():
@@ -80,7 +82,9 @@ def load_plugins(plugin_dir, warnings: Optional[List[str]] = None):
     for root, dirs, files in os.walk(plugin_dir):
         # Hidden folders and files (.git, macOS "._" copies) are never plugins.
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
-        for file in sorted(files):
+        # By name without the extension, so "akamai" comes before "akamai-bot-manager" as it did
+        # before "akamai_bot_manager" (the order decides which block page matches first).
+        for file in sorted(files, key=lambda name: (name[:-5] if name.endswith(".yaml") else name, name)):
             if file.endswith(".yaml") and not file.startswith("."):
                 plugin_path = os.path.join(root, file)
                 plugin_data, problem = _read_plugin(plugin_path)
@@ -89,6 +93,10 @@ def load_plugins(plugin_dir, warnings: Optional[List[str]] = None):
                     if not problem:
                         # A plugin written for a newer schema or a newer wafmap is skipped, not half-run.
                         problem = plugin_schema.compatibility(plugin_data, _engine_version())
+                    if not problem and plugin_schema.plugin_kind(plugin_data) == "detection":
+                        # Vendor signals run against every site: unsafe regular expressions, bad IP
+                        # ranges or oversized lists are never loaded, whatever the plugin's source.
+                        problem = plugin_schema.detection_load_problem(plugin_data)
                     if not problem:
                         # Malformed optional metadata (id, version, ...) is dropped; the plugin still runs.
                         plugin_data, dropped = plugin_schema.clean_metadata(plugin_data)
@@ -112,8 +120,11 @@ def _engine_version() -> str:
 
 
 def load_detection_plugins():
-    detection_dir = os.path.join(os.path.dirname(__file__), 'detection')
-    return load_plugins(detection_dir)
+    """Bundled vendor plugins, then downloaded ones, with the same precedence as attack plugins."""
+    warnings: List[str] = []
+    plugins = _with_downloads("detection", os.path.join(os.path.dirname(__file__), "detection"), warnings)
+    detection_warnings[:] = warnings
+    return plugins
 
 
 def _tagged(plugins: list, source: str) -> list:
@@ -132,39 +143,55 @@ def _name(plugin: dict) -> str:
     return str(plugin.get("name", "")).strip().lower()
 
 
+def _with_downloads(kind: str, bundled_dir: str, warnings: List[str]) -> list:
+    """Bundled plugins of one kind, then downloaded ones (official, community).
+
+    An official download replaces the bundled plugin of the same name only when its version is
+    higher; a community download never replaces a bundled or official one. Downloads of the
+    other kind are ignored here (both kinds share the download folders).
+    """
+    global loaded_index_sequence
+    plugins = _tagged(load_plugins(bundled_dir, warnings), BUNDLED)
+    if kind == "attack":
+        loaded_index_sequence = None
+    if not include_downloads:
+        return plugins
+    from wafmap import updates
+
+    for source in (OFFICIAL, COMMUNITY):
+        folder = updates.plugins_dir(source)
+        if not folder.is_dir():
+            continue
+        by_name = {_name(p): i for i, p in enumerate(plugins)}
+        for plugin in _tagged(load_plugins(str(folder), warnings), source):
+            if plugin_schema.plugin_kind(plugin) != kind:
+                continue
+            clash = by_name.get(_name(plugin))
+            if clash is None:
+                by_name[_name(plugin)] = len(plugins)
+                plugins.append(plugin)
+            elif source == OFFICIAL and plugins[clash][SOURCE_KEY] == BUNDLED:
+                # Bundled plugins are a snapshot of the official ones: a download that isn't newer
+                # is the same plugin (or an older copy), so it is skipped without a warning.
+                if _newer(plugin, plugins[clash]):
+                    plugins[clash] = plugin
+            else:
+                warnings.append(f"Ignoring the downloaded {source} plugin '{plugin.get('name')}': a "
+                                f"{plugins[clash][SOURCE_KEY]} plugin already uses that name.")
+    if kind == "attack":
+        sequence = updates.read_state().get("sequence")
+        if isinstance(sequence, int) and any(p[SOURCE_KEY] in (OFFICIAL, COMMUNITY) for p in plugins):
+            loaded_index_sequence = sequence
+    return plugins
+
+
 def load_attack_plugins():
     """Bundled plugins, then downloaded ones (official, community), then local folders.
 
-    An official download replaces the bundled plugin of the same name only when its version is
-    higher; a community download never replaces a bundled or official one. Local folders load as
-    in 1.1: a clash with another plugin only warns.
+    Local folders load as in 1.1: a clash with another plugin only warns.
     """
-    global loaded_index_sequence
-    attacks_dir = os.path.join(os.path.dirname(__file__), 'attacks')
     warnings: List[str] = []
-    plugins = _tagged(load_plugins(attacks_dir, warnings), BUNDLED)
-    loaded_index_sequence = None
-    if include_downloads:
-        from wafmap import updates
-
-        for source in (OFFICIAL, COMMUNITY):
-            folder = updates.plugins_dir(source)
-            if not folder.is_dir():
-                continue
-            by_name = {_name(p): i for i, p in enumerate(plugins)}
-            for plugin in _tagged(load_plugins(str(folder), warnings), source):
-                clash = by_name.get(_name(plugin))
-                if clash is None:
-                    by_name[_name(plugin)] = len(plugins)
-                    plugins.append(plugin)
-                elif source == OFFICIAL and plugins[clash][SOURCE_KEY] == BUNDLED and _newer(plugin, plugins[clash]):
-                    plugins[clash] = plugin
-                else:
-                    warnings.append(f"Ignoring the downloaded {source} plugin '{plugin.get('name')}': a "
-                                    f"{plugins[clash][SOURCE_KEY]} plugin already uses that name.")
-            sequence = updates.read_state().get("sequence")
-            if isinstance(sequence, int) and any(p[SOURCE_KEY] in (OFFICIAL, COMMUNITY) for p in plugins):
-                loaded_index_sequence = sequence
+    plugins = _with_downloads("attack", os.path.join(os.path.dirname(__file__), "attacks"), warnings)
     for folder in extra_plugin_dirs():
         plugins += _tagged(load_plugins(folder, warnings), LOCAL)
     warnings += plugin_schema.duplicate_warnings(plugins)

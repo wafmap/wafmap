@@ -1,9 +1,7 @@
 import pytest
 import ipaddress
-import json
 import re
 import socket
-from importlib import resources
 from pathlib import Path
 
 import requests
@@ -287,8 +285,7 @@ def test_cname_suffix_match_respects_label_boundary(monkeypatch):
 
 
 def test_ip_range_match_is_strong_evidence(monkeypatch):
-    _use_plugins(monkeypatch, [{"name": "Cloudflare"}])
-    monkeypatch.setattr(discovery, "_ip_ranges", lambda: {"Cloudflare": [ipaddress.ip_network("104.16.0.0/13")]})
+    _use_plugins(monkeypatch, [{"name": "Cloudflare", "ip_ranges": ["104.16.0.0/13"]}])
 
     evidence = detect_waf_with_evidence({}, addresses=["10.0.0.1", "not-an-ip", "104.16.124.96"])
 
@@ -362,18 +359,14 @@ def test_run_discovery_resolves_every_host_in_redirect_chain(monkeypatch):
     assert queried == ["example.com", "www.example.com"]
 
 
-def test_bundled_ip_ranges_parse_and_match_plugin_names():
-    with resources.files("wafmap.config").joinpath("ip_ranges.json").open(encoding="utf-8") as fh:
-        raw = json.load(fh)
-    plugin_names = {p["name"] for p in load_detection_plugins()}
-    vendors = [k for k in raw if not k.startswith("_")]
+def test_bundled_ip_ranges_parse_and_are_public():
+    with_ranges = [p for p in load_detection_plugins() if p.get("ip_ranges")]
 
-    assert vendors, "ip_ranges.json has no vendors"
-    for vendor in vendors:
-        assert vendor in plugin_names, f"{vendor} has no detection plugin"
-        assert raw[vendor], f"{vendor} has no ranges"
-        for cidr in raw[vendor]:
-            assert ipaddress.ip_network(cidr).version == 4
+    assert len(with_ranges) >= 9, "the vendors' IP ranges are missing from the plugins"
+    for plugin in with_ranges:
+        for cidr in plugin["ip_ranges"]:
+            net = ipaddress.ip_network(cidr)
+            assert net.version == 4 and net.is_global, (plugin["name"], cidr)
 
 
 def test_bundled_data_detects_cloudflare_by_ip_and_cname():
@@ -1291,9 +1284,8 @@ def test_bundled_body_only_block_pages_now_need_the_default_status():
 
 
 def test_bundled_ip_ranges_cover_the_added_vendors():
-    with resources.files("wafmap.config").joinpath("ip_ranges.json").open(encoding="utf-8") as fh:
-        raw = json.load(fh)
-    assert {"Gcore", "Sucuri", "Vercel", "Netlify"} <= set(raw)
+    with_ranges = {p["name"] for p in load_detection_plugins() if p.get("ip_ranges")}
+    assert {"Gcore", "Sucuri", "Vercel", "Netlify"} <= with_ranges
     assert "Sucuri" in detect_waf_with_evidence({}, addresses=["192.88.134.10"])
     assert "Vercel" in detect_waf_with_evidence({}, addresses=["76.76.21.21"])
     assert "Netlify" in detect_waf_with_evidence({}, addresses=["75.2.60.5"])

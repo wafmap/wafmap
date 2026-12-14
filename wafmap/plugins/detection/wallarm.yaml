@@ -1,3 +1,13 @@
+schema_version: "1"
+id: wallarm
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Wallarm, a web application firewall, from its response headers and block page."
+references:
+  - "https://docs.wallarm.com/admin-en/configuration-guides/configure-block-page-and-code/"
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/wallarm.py"
 name: "Wallarm"
 type: "waf"
 patterns:

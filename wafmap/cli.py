@@ -1303,14 +1303,14 @@ def plugins_update(check_only: bool, community: Optional[bool], from_dir: Option
         ui.note("Nothing was installed (--check).")
 
 
-@plugins_group.command("list", short_help="List the attack plugins wafmap would load, and where each comes from.")
+@plugins_group.command("list", short_help="List the attack and vendor plugins wafmap would load, and where each comes from.")
 @click.option("--source", "plugin_source", default="all", show_default=True,
               type=click.Choice(["all", "bundled"], case_sensitive=False),
               help="all, or bundled to ignore downloaded plugins (as signatures --source bundled does).")
 @click.option("--plugins", "plugin_dirs", metavar="DIR", multiple=True,
               type=click.Path(exists=True, file_okay=False, dir_okay=True), help="Also list plugins in this folder.")
 def plugins_list(plugin_source: str, plugin_dirs: tuple) -> None:
-    """List every attack plugin wafmap would load, with its version and source."""
+    """List every attack and vendor plugin wafmap would load, with its version and source."""
     from wafmap import plugins as plugin_loader, updates
 
     plugin_loader.extra_dirs = list(plugin_dirs)
@@ -1322,6 +1322,12 @@ def plugins_list(plugin_source: str, plugin_dirs: tuple) -> None:
     rows = [(str(p.get("name", "")), str(p.get("version") or "-"), str(p.get(plugin_loader.SOURCE_KEY, "local")),
              str(len(p.get("payloads") or []))) for p in plugins]
     ui.table(["Plugin", "Version", "Source", "Payloads"], rows)
+    vendors = plugin_loader.load_detection_plugins()
+    for warning in plugin_loader.detection_warnings:
+        ui.warning(warning)
+    ui.table(["Vendor", "Version", "Source", "Type"],
+             [(str(p.get("name", "")), str(p.get("version") or "-"), str(p.get(plugin_loader.SOURCE_KEY, "bundled")),
+               str(p.get("type") or "other")) for p in vendors])
     last = updates.last_update()
     ui.note(f"Downloaded plugins: {updates.data_dir() / 'plugins'} "
             f"(last updated: {last:%Y-%m-%d})" if last else "No plugins downloaded yet: run `wafmap plugins update`.")
@@ -1373,7 +1379,7 @@ def plugins_validate(paths, strict: bool) -> None:
     status 1 when there is any error.
     """
     from wafmap import plugin_schema
-    from wafmap.plugins import _read_plugin
+    from wafmap.plugins import _engine_version, _read_plugin
 
     files, notes = _plugin_files(paths)
     errors = warnings = 0
@@ -1383,7 +1389,7 @@ def plugins_validate(paths, strict: bool) -> None:
         try:
             found = [plugin_schema.finding(plugin_schema.ERROR, "", problem)] if problem else \
                 plugin_schema.check_plugin(plugin, strict=strict)
-            too_new = plugin_schema.compatibility(plugin, __version__) if plugin is not None else None
+            too_new = plugin_schema.compatibility(plugin, _engine_version()) if plugin is not None else None
         except (ValueError, TypeError, RecursionError) as exc:
             plugin, too_new = None, None
             found = [plugin_schema.finding(plugin_schema.ERROR, "", f"can't be checked ({type(exc).__name__})")]

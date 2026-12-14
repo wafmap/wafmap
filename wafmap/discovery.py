@@ -209,31 +209,29 @@ def _match_cname(pattern: Union[dict, str], cnames: Sequence[str]) -> Optional[d
     return None
 
 
-@lru_cache(maxsize=1)
-def _ip_ranges() -> Dict[str, list]:
-    """Vendor edge networks from config/ip_ranges.json, parsed once."""
-    try:
-        with resources.files("wafmap.config").joinpath("ip_ranges.json").open(encoding="utf-8") as fh:
-            raw = json.load(fh)
-    except (OSError, ValueError):
-        return {}
-    ranges: Dict[str, list] = {}
-    for vendor, cidrs in raw.items():
-        if vendor.startswith("_") or not isinstance(cidrs, list):
+@lru_cache(maxsize=256)
+def _networks(cidrs: Tuple[str, ...]) -> Tuple:
+    """A plugin's ip_ranges, parsed once. Entries that aren't networks are ignored (the loader
+    already refuses plugins with bad ranges)."""
+    nets = []
+    for cidr in cidrs:
+        try:
+            nets.append(ipaddress.ip_network(cidr, strict=False))
+        except ValueError:
             continue
-        nets = []
-        for cidr in cidrs:
-            try:
-                nets.append(ipaddress.ip_network(cidr, strict=False))
-            except ValueError:
-                continue
-        ranges[vendor] = nets
-    return ranges
+    return tuple(nets)
 
 
-def _match_ip(vendor: str, addresses: Sequence) -> Optional[dict]:
+def plugin_networks(plugin: dict) -> Tuple:
+    ranges = plugin.get("ip_ranges")
+    if not isinstance(ranges, list):
+        return ()
+    return _networks(tuple(str(r) for r in ranges))
+
+
+def _match_ip(networks: Sequence, addresses: Sequence) -> Optional[dict]:
     for address in addresses:
-        for net in _ip_ranges().get(vendor, ()):
+        for net in networks:
             if address.version == net.version and address in net:
                 return {
                     "source": "ip",
@@ -256,7 +254,7 @@ def detect_waf_with_evidence(
 
     `headers` is one header mapping or a list of them (e.g. a redirect chain).
     `cnames` and `addresses` come from resolve(); addresses are checked
-    against the vendor ranges in config/ip_ranges.json.
+    against each plugin's ip_ranges (the vendor's published edge networks).
     Every matching signal is kept. A vendor is "confirmed" when at least one
     strong signal matched, or two different weak signals did; otherwise it is
     only "possible".
@@ -302,7 +300,7 @@ def detect_waf_with_evidence(
             if hit:
                 evidence.append(hit)
                 break
-        hit = _match_ip(plugin["name"], ips) if ips else None
+        hit = _match_ip(plugin_networks(plugin), ips) if ips else None
         if hit:
             evidence.append(hit)
         if not evidence:

@@ -10,6 +10,10 @@ body:
         DNS name or block page the vendor documents, or a well-known fingerprint. The more of
         that you include, the faster it can be added.
 
+        Vendor plugins live in the [wafmap Hub](https://github.com/wafmap/wafmap-hub). If you can
+        write the plugin yourself, a pull request there is the fastest route
+        ([how to contribute](https://github.com/wafmap/wafmap-hub/blob/main/CONTRIBUTING.md#vendor-plugins)).
+
         **Before pasting output, remove anything private:** cookie values, session tokens,
         internal host names or addresses.
 
@@ -81,7 +85,7 @@ body:
     attributes:
       label: wafmap version
       description: The first line of `wafmap --version`.
-      placeholder: wafmap 1.1.2
+      placeholder: wafmap 1.2.0
     validations:
       required: true
 

@@ -1,3 +1,12 @@
+schema_version: "1"
+id: sitelock
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects SiteLock, a web application firewall, from its block page."
+references:
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/sitelock.py"
 name: "SiteLock"
 # SiteLock TrueShield runs on Imperva, so Imperva signals may appear too.
 # Block-page fingerprint from wafw00f. The "sitelock shield" badge is a trust

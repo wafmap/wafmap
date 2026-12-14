@@ -1,0 +1,22 @@
+schema_version: "1"
+id: path-traversal
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.1.0"
+references:
+  - "https://cwe.mitre.org/data/definitions/22.html"
+name: "PATH_TRAVERSAL"
+description: >
+  Classic directory traversal test.
+cwe: "Path Traversal (CWE-22)"
+mitre_ttps:
+  - "T1190: Exploit Public-Facing Application"
+  - "T1083: File and Directory Discovery"
+request:
+  method: GET
+  param: file
+payloads:
+  - id: path_traversal
+    payload: "../../etc/passwd"
+    description: Classic directory traversal test.

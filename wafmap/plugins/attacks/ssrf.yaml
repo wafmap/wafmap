@@ -1,0 +1,43 @@
+schema_version: "1"
+id: ssrf
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+references:
+  - "https://owasp.org/www-community/attacks/Server_Side_Request_Forgery"
+  - "https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html"
+  - "https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html"
+min_wafmap_version: "1.1.0"
+tags: [ssrf]
+
+name: SSRF
+description: >
+  Internal and cloud metadata addresses in a URL parameter, the way server-side request
+  forgery makes a server fetch something it shouldn't. Every address is internal, so a
+  site that does fetch them never reaches anyone else's server.
+cwe: "Server-Side Request Forgery (CWE-918)"
+mitre_ttps:
+  - "T1190: Exploit Public-Facing Application"
+  - "T1552.005: Cloud Instance Metadata API"
+request:
+  method: GET
+  param: "url"
+payloads:
+  - id: cloud_metadata
+    payload: "http://169.254.169.254/latest/meta-data/"
+    description: The cloud instance metadata address (AWS, and others at the same address)
+  - id: gcp_metadata
+    payload: "http://metadata.google.internal/computeMetadata/v1/"
+    description: Google Cloud's metadata host name
+  - id: loopback
+    payload: "http://127.0.0.1/"
+    description: The server's own loopback address
+  - id: loopback_ipv6
+    payload: "http://[::1]/"
+    description: The IPv6 loopback address
+  - id: decimal_loopback
+    payload: "http://2130706433/"
+    description: 127.0.0.1 written as one decimal number, to slip past simple address checks
+  - id: file_scheme
+    payload: "file:///etc/hostname"
+    description: A local file through the file:// scheme

@@ -1,5 +1,0 @@
-name: "Tencent EdgeOne"
-type: "cdn"
-patterns:
-  - header: "eo-log-uuid"
-  - header: "eo-cache-status"

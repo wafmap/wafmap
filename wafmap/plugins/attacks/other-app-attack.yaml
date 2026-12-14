@@ -1,0 +1,22 @@
+schema_version: "1"
+id: other-app-attack
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.1.0"
+references:
+  - "https://cwe.mitre.org/data/definitions/22.html"
+name: "OTHER_APP_ATTACK"
+description: >
+  Accesses system files via traversal.
+cwe: "Path Traversal (CWE-22)"
+mitre_ttps:
+  - "T1190: Exploit Public-Facing Application"
+  - "T1083: File and Directory Discovery"
+request:
+  method: GET
+  param: page
+payloads:
+  - id: other_app_attack
+    payload: "../../../etc/passwd"
+    description: Accesses system files via traversal.

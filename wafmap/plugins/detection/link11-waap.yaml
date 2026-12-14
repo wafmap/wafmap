@@ -1,0 +1,28 @@
+schema_version: "1"
+id: link11-waap
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Link11 WAAP, a web application firewall, from its response headers and cookies."
+references:
+  - "https://waap.docs.link11.com/v5-release-notes"
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/link11.py"
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/reblaze.py"
+name: "Link11 WAAP"
+type: "waf"
+# Formerly Reblaze: Reblaze Technologies is part of the Link11 Group, and the v5 release renamed
+# the rbzid cookie to waap_id: https://waap.docs.link11.com/v5-release-notes
+patterns:
+  # Link11's docs: 'a "403 Forbidden" page from "rhino-core-shield"'
+  # (https://waap.docs.link11.com/v2.20.4/marketplace-onboarding/aws/set-up-a-load-balancer-for-traffic-routing),
+  # and wafw00f's link11.py.
+  - header: "server"
+    contains: "rhino-core-shield"
+  # Older Reblaze deployments: wafw00f's reblaze.py.
+  - header: "server"
+    contains: "Reblaze Secure Web Gateway"
+cookies:
+  # Set by the challenge JavaScript, so often not in the first response.
+  - "waap_id"
+  - "rbzid*"

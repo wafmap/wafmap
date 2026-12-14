@@ -1,0 +1,19 @@
+schema_version: "1"
+id: detection-evasion
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.1.0"
+references:
+  - "https://cwe.mitre.org/data/definitions/89.html"
+name: "DETECTION_EVASION"
+description: >
+  URL-encoded SQL bypass attempt.
+cwe: "SQL Injection (CWE-89)"
+mitre_ttps:
+  - "T1027: Obfuscated/Compressed Files and Information"
+  - "T1190: Exploit Public-Facing Application"
+payloads:
+  - id: detection_evasion
+    payload: "%27%20OR%20%271%27%3D%271"
+    description: URL-encoded SQL bypass attempt.

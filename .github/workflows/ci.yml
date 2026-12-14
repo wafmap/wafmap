@@ -33,3 +33,18 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -U pip && python -m pip install -e ".[test]"
       - run: python -m pytest -q
+
+  hub-snapshot:
+    # The bundled plugins must be an exact copy of the Hub's official folder at the commit
+    # wafmap/plugins/hub-snapshot.json records (scripts/sync_hub_plugins.py makes the copy).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.14"
+      - run: python -m pip install -U pip && python -m pip install "PyYAML>=6.0.1"
+      - run: git clone --quiet --filter=blob:none https://github.com/wafmap/wafmap-hub.git "$RUNNER_TEMP/hub"
+      - run: python scripts/sync_hub_plugins.py --hub "$RUNNER_TEMP/hub" --check

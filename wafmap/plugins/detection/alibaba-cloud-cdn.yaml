@@ -1,0 +1,17 @@
+schema_version: "1"
+id: alibaba-cloud-cdn
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects Alibaba Cloud CDN, a CDN / edge network, from its response headers."
+references:
+  - "https://www.alibabacloud.com/help/en/cdn/support/is-my-cdn-in-effect"
+name: "Alibaba Cloud CDN"
+type: "cdn"
+patterns:
+  - header: "x-swift-cachetime"
+  - header: "x-swift-savetime"
+  # The request ID Alibaba Cloud CDN, DCDN and ESA add to every response:
+  # https://www.alibabacloud.com/help/en/cdn/user-guide/view-the-eagleid-of-a-request
+  - header: "eagleid"

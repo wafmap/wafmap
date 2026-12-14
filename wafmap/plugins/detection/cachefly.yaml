@@ -1,3 +1,13 @@
+schema_version: "1"
+id: cachefly
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects CacheFly, a CDN / edge network, from its response headers, cookies and DNS names."
+references:
+  - "https://kb.cachefly.com/kb/guide/en/add-domain-jLNLrU6GzA/Steps/2805927"
+  - "https://github.com/EnableSecurity/wafw00f/blob/master/wafw00f/plugins/cachefly.py"
 name: "CacheFly"
 type: "cdn"
 # Fingerprints from wafw00f.

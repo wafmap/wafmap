@@ -1,0 +1,24 @@
+schema_version: "1"
+id: netscaler-adc
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.2.0"
+description: "Detects NetScaler ADC, edge or load-balancing infrastructure, from its response headers and cookies."
+references:
+  - "https://docs.netscaler.com/en-us/citrix-adc/current-release/optimization/integrated-caching/configure-cookies-headers-and-polling.html"
+  - "https://docs.netscaler.com/en-us/citrix-adc/current-release/load-balancing/load-balancing-persistence/http-cookie-persistence.html"
+name: "NetScaler ADC"
+# Load balancer / ADC, formerly Citrix ADC. Its Web App Firewall is detected separately
+# as NetScaler Web App Firewall.
+type: "other"
+patterns:
+  # Integrated cache: "The default value of the inserted header is NS-CACHE-10.0" (cache hits only):
+  # https://docs.netscaler.com/en-us/citrix-adc/current-release/optimization/integrated-caching/configure-cookies-headers-and-polling.html
+  # Anchored: Alibaba's edge sends "Via: ens-cache21.sg38[...]", which contains "ns-cache".
+  - header: "via"
+    regex: "(^|[\\s,])NS-CACHE"
+cookies:
+  # Persistence cookie, "NSC_XXXX=<ServiceIP ><ServicePort><expires>":
+  # https://docs.netscaler.com/en-us/citrix-adc/current-release/load-balancing/load-balancing-persistence/http-cookie-persistence.html
+  - "NSC_*"
