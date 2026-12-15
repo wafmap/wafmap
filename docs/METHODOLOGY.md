@@ -1,6 +1,6 @@
 # How wafmap assesses a perimeter
 
-This note explains what wafmap's results mean, how each verdict is reached, and which test content wafmap publishes. It describes wafmap 1.1.
+This note explains what wafmap's results mean, how each verdict is reached, and which test content wafmap publishes. It describes wafmap 1.2 and later.
 
 wafmap tests from the outside. It sends ordinary HTTP requests from your machine and judges each answer. It never sees the WAF's configuration or logs, so every result describes one site, from one place, at one time.
 
@@ -86,6 +86,6 @@ The rules that keep old and new plugins working together:
 
 ### Downloaded plugins
 
-`wafmap plugins update` installs attack plugins from the wafmap Hub only from an index signed with the maintainer's offline Ed25519 key, whose public half ships with wafmap. Each file must match the SHA-256 the index gives for it. wafmap refuses an index whose sequence number is lower than the last one it installed (so an old index can't bring back a plugin removed for being unsafe) and an index more than 90 days old (so a frozen copy can't hide fixes). Plugins that fail the plugin standard in strict mode are skipped. Official plugins (the maintainer's) install by default; community plugins (reviewed, written by others) only on request. An official plugin replaces a bundled one with the same name only when its version is higher; a community plugin never replaces another.
+`wafmap plugins update` installs attack and vendor plugins from the wafmap Hub only from an index signed with the maintainer's offline Ed25519 key, whose public half ships with wafmap. Each file must match the SHA-256 the index gives for it. wafmap refuses an index whose sequence number is lower than the last one it installed (so an old index can't bring back a plugin removed for being unsafe) and an index more than 90 days old (so a frozen copy can't hide fixes). Plugins that fail the plugin standard in strict mode are skipped. Official plugins (the maintainer's) install by default; community plugins (reviewed, written by others) only on request. An official plugin replaces a bundled one with the same name only when its version is higher; a community plugin never replaces another.
 
 `wafmap plugins validate PATH` checks plugin files against all of this and the engine's own fields, and exits with status 1 on any error. `--strict` also requires `schema_version`, `id`, `version`, `author`, `license` and at least one reference: the metadata a plugin needs before it is shared with others.
