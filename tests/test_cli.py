@@ -345,7 +345,7 @@ def test_signatures_plugins_option_needs_an_existing_folder(monkeypatch, tmp_pat
 def test_cve_column_is_shown_only_when_a_result_has_one(capsys):
     from wafmap import cli as cli_mod
 
-    row = {"category": "PHP2SHELL", "cwe": "CWE-416", "id": "a", "payload_display": "x", "payload_raw": "x",
+    row = {"category": "EXAMPLE_CATEGORY", "cwe": "CWE-416", "id": "a", "payload_display": "x", "payload_raw": "x",
            "status": "BLOCKED", "http_code": 403, "reason": "HTTP 403", "placement": "query"}
     cli_mod._render_test_results("https://site.test", [dict(row)], verbose=False)
     assert "CVE" not in capsys.readouterr().out
