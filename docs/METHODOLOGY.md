@@ -1,6 +1,6 @@
 # How wafmap assesses a perimeter
 
-This note explains what wafmap's results mean, how each verdict is reached, and which test content wafmap publishes. It describes wafmap 1.2 and later.
+This note explains what wafmap's results mean, how each verdict is reached, and which test content wafmap publishes. It describes wafmap 1.2 and later; the Evasion section, 1.4 and later.
 
 wafmap tests from the outside. It sends ordinary HTTP requests from your machine and judges each answer. It never sees the WAF's configuration or logs, so every result describes one site, from one place, at one time.
 
@@ -43,6 +43,36 @@ JSON exports keep both views. `confirmed_blocked`, `confirmed_pct` and `confirme
 - **Got through** doesn't prove the application is vulnerable, only that the perimeter didn't stop that request.
 - Payloads are detection strings a WAF signature should catch, not working exploits. wafmap is not a vulnerability scanner.
 
+## Evasion (`signatures --evasion`)
+
+Evasion asks a second question after the signature run: when the WAF blocks a payload, does it still block the same payload written or sent another way?
+
+**Controls.** Only payloads the signature run **confirmed** blocked are reshaped: a block page, or a blocking status the normal request didn't get. A dropped connection is too weak to compare against, and a payload that got through plainly is already a gap in the signature results. By default one blocked payload per category and placement is used (`--evasion-controls all` uses every one). Evasion doesn't run if the signature run stopped early, failed, or confirmed no block.
+
+**Variants.** Each technique plugin describes variants built from wafmap's transforms: text changes first (letter case, literal replacements, HTML entities), then at most one encoding (percent, double percent or `%uXXXX`), plus changes to the request (another placement, the parameter sent twice, another content type, padding before the payload). A variant is used only for the categories and placements its plugin names and the transforms fit: a payload sent in a header only gets text changes. A variant identical to the plain payload is skipped.
+
+**Request shapes.** A variant may be sent in a way the signature run never used, such as a multipart body or a body padded to 128 KB. Each such shape first gets its own harmless request. If the site already refuses that, or answers it with another kind of status than the normal request, variants of that shape are skipped: a refusal of the shape itself says nothing about the payload. If a variant needs its plain payload in a new placement, that plain payload is sent there first, and the variant is only sent if the plain one is confirmed blocked there too.
+
+**Verdicts.**
+
+| Verdict | When |
+|---|---|
+| **Held** | The variant was blocked, by the same rules as a signature payload |
+| **Got through** | The variant got an ordinary answer of the same kind as its shape's harmless request |
+| **Error** | Anything else: no answer, rate limited, or an answer of another kind than the harmless request got (for example 400 where it got 200), which usually means the server refused the request's form, not that the WAF let it pass |
+
+**The client check.** After many attack payloads some WAFs block the client as a whole, by IP or session. Every variant would then look held. wafmap sends its normal request again before the first variant and after every 10 held in a row. If the site now refuses it, Evasion stops, says why, and the held verdicts since the last good check become errors.
+
+**Exact bytes.** The HTTP library wafmap uses rewrites some requests: it re-encodes `%u` and lowercase hex escapes and removes `..` from paths. Variants that need exact bytes go through a lower-level path that keeps the same extra headers, cookies, proxy, certificate checks, timeouts and redirect rules. Behind an `https://` proxy that path isn't available, so such a variant is skipped unless the library would send it unchanged.
+
+**Resilience.** The headline counts held and got-through variants only. With fewer than 10 of them it says "too few variants to judge" instead of a rating. The share of held variants and the controls it rests on are always shown.
+
+### What an Evasion verdict does not mean
+
+- **Got through** means the WAF didn't stop the reshaped request. It doesn't mean the application decodes the encoding or would act on the payload: many applications would read `%2527` as harmless text.
+- **Held** doesn't mean every reshaping is caught, only the ones that were sent.
+- Signature coverage is never changed by Evasion: it is reported separately.
+
 ## Rate limits (`rate-limit`)
 
 `rate-limit` sends one first request, then requests at a fixed rate (at most 50 per second, for at most 60 seconds). A response counts as limited when it is a 429, a known block page, or a 403 or 503 that the first request didn't get. Rate-limit headers the site advertises are reported as information only: an advertised limit is not proof that it is enforced.
@@ -60,7 +90,7 @@ This rule applies to every plugin wafmap ships, and plugin authors are asked to 
 
 ## The plugin standard
 
-Plugins are YAML files. Everything wafmap knows about vendors and attack categories lives in them, so they can be checked and reviewed without reading Python.
+Plugins are YAML files. Everything wafmap knows about vendors, attack categories and evasion techniques lives in them, so they can be checked and reviewed without reading Python.
 
 Plugin standard version 1 adds optional metadata to any plugin:
 
@@ -86,6 +116,6 @@ The rules that keep old and new plugins working together:
 
 ### Downloaded plugins
 
-`wafmap plugins update` installs attack and vendor plugins from the wafmap Hub only from an index signed with the maintainer's offline Ed25519 key, whose public half ships with wafmap. Each file must match the SHA-256 the index gives for it. wafmap refuses an index whose sequence number is lower than the last one it installed (so an old index can't bring back a plugin removed for being unsafe) and an index more than 90 days old (so a frozen copy can't hide fixes). Plugins that fail the plugin standard in strict mode are skipped. Official plugins (the maintainer's) install by default; community plugins (reviewed, written by others) only on request. An official plugin replaces a bundled one with the same name only when its version is higher; a community plugin never replaces another.
+`wafmap plugins update` installs attack, vendor and technique plugins from the wafmap Hub only from an index signed with the maintainer's offline Ed25519 key, whose public half ships with wafmap. Each file must match the SHA-256 the index gives for it. wafmap refuses an index whose sequence number is lower than the last one it installed (so an old index can't bring back a plugin removed for being unsafe) and an index more than 90 days old (so a frozen copy can't hide fixes). Plugins that fail the plugin standard in strict mode are skipped. Technique plugins are listed separately in the index and installed into their own folder, so wafmap 1.3 and older ignore them. Official plugins (the maintainer's) install by default; community plugins (reviewed, written by others) only on request. An official plugin replaces a bundled one with the same name only when its version is higher; a community plugin never replaces another.
 
 `wafmap plugins validate PATH` checks plugin files against all of this and the engine's own fields, and exits with status 1 on any error. `--strict` also requires `schema_version`, `id`, `version`, `author`, `license` and at least one reference: the metadata a plugin needs before it is shared with others.

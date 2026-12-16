@@ -117,8 +117,8 @@ Every command has a short alias: `d`, `sig` and `rl`.
 | `discover` | Identifies vendors from response headers, cookies, DNS and IP ranges. Each vendor is graded *confirmed* or *possible*. | 1 (2 with `--probe`) |
 | `signatures` | Sends each attack payload and reports **blocked**, **got through** or **reached app** (the app returned an error, so it may be vulnerable). A connection the site closes without answering counts as possibly blocked, since some WAFs block by dropping, but only if the site still answers a normal request straight after. If the site rate-limits and says how long to wait, wafmap waits and sends the payload again. A payload is never sent on to another site: wafmap follows a redirect only to the hosts the site's normal request was redirected to, and reports any other redirect as an error. | One per payload |
 | `rate-limit` | Sends requests at a fixed rate and reports when, if ever, the site starts limiting them, with an estimated limit such as "about 5 requests per 10 s". A run at `--rps 1` shows whether the site counts over a longer period. Capped at 50 per second and 60 seconds. | rps × window |
-| `plugins update` | Downloads the latest signed attack and vendor plugins from the [wafmap Hub](https://hub.wafmap.com). See [Updating plugins](#updating-plugins). | One per plugin file, to hub.wafmap.com only |
-| `plugins list` | Lists every attack and vendor plugin wafmap would load, with its version and where it comes from. | None |
+| `plugins update` | Downloads the latest signed attack, vendor and technique plugins from the [wafmap Hub](https://hub.wafmap.com). See [Updating plugins](#updating-plugins). | One per plugin file, to hub.wafmap.com only |
+| `plugins list` | Lists every attack, vendor and technique plugin wafmap would load, with its version and where it comes from. | None |
 | `plugins validate` | Checks plugin files against the [plugin standard](#plugin-metadata) and reports every problem. | None |
 
 <!-- vendors:start (generated from wafmap/plugins/detection; tests/test_discovery.py checks it) -->
@@ -150,6 +150,7 @@ Useful options:
 | `--delay 2` | `signatures` | Pause 2 s between payloads, for sites that rate-limit |
 | `--source bundled` | `signatures`, `plugins list` | Use only the plugins that came with this wafmap version (and `--plugins` folders), not downloaded ones, so a run matches anyone else's on the same version |
 | `--plugins DIR` | `signatures` | Also load attack plugins from your own folder, such as private ones you keep outside wafmap. For the web UI, `wafmap-gui --plugins DIR` or the `WAFMAP_PLUGINS` setting |
+| `--evasion` | `signatures` | After the signature test, also send encoded and reshaped versions of the payloads the WAF blocked, and report which ones it still holds. See [Evasion](#evasion) |
 | `--placement all` | `signatures` | Send each payload in the query string, a form body, a JSON body, a cookie and the Referer header (or a list such as `query,json`), and compare how much each one blocks. WAFs often check JSON bodies and cookies less closely |
 | `--rps 20 --window 10` | `rate-limit` | 20 requests per second for 10 seconds |
 | `-H 'Authorization: Bearer …'` | all | Add a header to every request (repeat for more), for pages behind a login |
@@ -162,6 +163,24 @@ Useful options:
 Run `wafmap COMMAND -h` for every option.
 
 Extra headers and cookies go only to the target's own host and port: a redirect or request anywhere else goes without them. Reports and exports list their names, never their values. The web UI has the same three fields under Request options. To see HTTPS traffic in an intercepting proxy, trust its certificate: `export REQUESTS_CA_BUNDLE=/path/to/proxy-ca.pem`. Inside Docker, `127.0.0.1` is the container itself: reach a proxy on your machine at `host.docker.internal`.
+
+### Evasion
+
+A WAF that blocks `' OR '1'='1' -- ` may let the same text through once it is encoded or sent in a differently built request. `--evasion` tests that, after the usual signature run:
+
+```bash
+wafmap signatures https://example.com --evasion
+wafmap signatures https://example.com --evasion --techniques encoding --placement all
+```
+
+- **Only blocked payloads are reshaped.** Each payload the WAF confirmed blocking (a block page, or a blocking status the normal request didn't get) is sent again in reshaped versions, and each version is reported as **held** (still blocked) or **got through**. A payload that got through plainly is already a gap in the signature results.
+- **Three kinds of technique** come with wafmap: encoding (every character percent-encoded, double percent-encoding, `%uXXXX`), rewriting (letter case, SQL comments or other whitespace in place of spaces, HTML entities for XSS) and request shape (the parameter sent twice, a body labelled with another content type, a multipart field, and padding before the payload to find how much of a body the WAF inspects).
+- **Options:** `--techniques` picks techniques by id or family (`encoding`, `syntax`, `request`); `--evasion-controls all` reshapes every blocked payload instead of the first per category and placement; `--max-evasion-requests` caps the extra requests (300 by default, at most 2,000). The planned maximum is shown before the run. If Evasion would need more, it sends nothing and the signature results still stand.
+- **Its own results.** The terminal, the HTML report and the web interface show an Evasion section with its own headline, such as "Held against 26 of 28 variants (from 2 blocked payloads)". JSON exports gain a top-level `evasion` object. Signature coverage and every existing field stay as they are, and without `--evasion` nothing changes.
+- **Sent exactly as shown.** Where the HTTP library would change a variant's bytes, wafmap sends it through a lower-level path that still applies `-H`, `--cookie`, `--proxy`, certificate checks and the redirect rules, or skips it and says why.
+- **wafmap checks that it isn't blocked itself.** After many attack payloads some WAFs block the client outright, which would make every variant look held. wafmap sends its normal request again before the first variant and after every 10 held in a row, and stops if the site refuses it.
+
+In the web interface, tick **Evasion** under Signature gaps. Techniques are plugins too: see [Technique plugin](#technique-plugin).
 
 ### Updating plugins
 
@@ -226,6 +245,7 @@ If wafmap misses a vendor and you'd rather not write the plugin, [report it](htt
 |---|---|
 | Detection | Recognise a CDN, WAF or bot-protection vendor |
 | Attack | A category of payloads for `signatures` |
+| Technique | A way to reshape blocked payloads for `signatures --evasion` |
 
 ### Detection plugin
 
@@ -290,6 +310,24 @@ A payload can carry its own `request:` settings, which override the category's f
 
 A plugin can't set `Host`, `Content-Length`, `Transfer-Encoding` or other headers the HTTP client sets from the request itself: wafmap skips such a plugin or payload with a warning.
 
+### Technique plugin
+
+A technique plugin combines wafmap's built-in transforms; it never holds code or payloads of its own. It reshapes payloads that come from attack plugins:
+
+```yaml
+name: SQL_INLINE_COMMENTS
+family: syntax                    # encoding, syntax or request
+description: SQL comments in place of spaces
+applies_to:                       # or "any"
+  categories: [SQL_Injection]     # attack categories; sent_in: [query, form] limits placements
+variants:
+  - id: comments
+    transforms:
+      - replace: {" ": "/**/"}
+```
+
+Transforms: `case`, `replace` and `html_entities` change the text; then at most one of `percent_encode`, `double_percent_encode` or `percent_u` encodes it; `placement`, `duplicate_param`, `content_type` and `pad_body` (1 KB to 1 MB) change the request. Text changes come before the encoding. `wafmap plugins validate` reports a variant that breaks these rules. A `--plugins` folder may hold attack and technique plugins together.
+
 ### Plugin metadata
 
 Any plugin can also say what it is, who wrote it and where its content comes from. All of it is optional:
@@ -329,7 +367,7 @@ Test attack plugins only against a site you are authorised to test, such as your
 
 ### Share it
 
-Add it to the [wafmap Hub](https://hub.wafmap.com) with a pull request to [wafmap/wafmap-hub](https://github.com/wafmap/wafmap-hub) ([how to contribute](https://github.com/wafmap/wafmap-hub/blob/main/CONTRIBUTING.md)), whether it is an attack category or a vendor. Every plugin is checked and reviewed before it is added; anyone can then get it with `wafmap plugins update --community`, or load it with `--plugins`.
+Add it to the [wafmap Hub](https://hub.wafmap.com) with a pull request to [wafmap/wafmap-hub](https://github.com/wafmap/wafmap-hub) ([how to contribute](https://github.com/wafmap/wafmap-hub/blob/main/CONTRIBUTING.md)), whether it is an attack category, a vendor or a technique. Every plugin is checked and reviewed before it is added; anyone can then get it with `wafmap plugins update --community`, or load it with `--plugins`.
 
 wafmap itself doesn't accept pull requests for now. If you'd rather not write the plugin, use the [missing vendor form](https://github.com/wafmap/wafmap/issues/new?template=missing-vendor.yml) for a vendor, or open an issue that names an attack category and links public sources for its payloads.
 

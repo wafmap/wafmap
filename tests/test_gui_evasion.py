@@ -77,7 +77,7 @@ def test_stopping_during_evasion_keeps_both_phases(setup, waf, monkeypatch):
     many = technique("MANY", "syntax", [(f"v{i}", [{"replace": {" ": " " * (i + 2)}}]) for i in range(30)])
     monkeypatch.setattr(plugin_loader, "load_evasion_plugins", lambda: [many])
     client = setup
-    job = _job(client, url, evasion=True).get_json()
+    job = _job(client, url, evasion=True, delay=0.05).get_json()  # 30 variants take over a second
     for _ in range(500):
         view = client.get(f"/api/jobs/{job['id']}").get_json()
         if view["phase"] == "evasion" and view["done"] >= 3:
