@@ -5,6 +5,7 @@ import os
 import sys
 import random
 import re
+import signal
 import textwrap
 from importlib import resources, metadata
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -837,8 +838,30 @@ def _render_test_results(url: str, rows: List[dict], verbose: bool) -> None:
 
 
 def _run_evasion(url, run, plugins, techniques, session, timeout, delay, controls, max_requests) -> dict:
-    """The evasion phase after a signature run, with its own progress bar."""
+    """The evasion phase after a signature run, with its own progress bar. The signature results are
+    complete by now, so the first Ctrl-C stops Evasion and keeps both parts; a second one aborts."""
     planned = [0]
+    stop = [False]
+
+    def on_interrupt(signum, frame) -> None:
+        if stop[0]:
+            raise KeyboardInterrupt
+        stop[0] = True
+
+    try:
+        previous = signal.signal(signal.SIGINT, on_interrupt)
+    except ValueError:  # not the main thread (an embedding program): leave Ctrl-C alone
+        previous = None
+    try:
+        return _evasion_with_progress(url, run, plugins, techniques, session, timeout, delay, controls,
+                                      max_requests, planned, lambda: stop[0])
+    finally:
+        if previous is not None:
+            signal.signal(signal.SIGINT, previous)
+
+
+def _evasion_with_progress(url, run, plugins, techniques, session, timeout, delay, controls, max_requests,
+                           planned, should_stop) -> dict:
     with ui.progress(1, "Sending variants") as update:
         sent = [0]
 
@@ -855,7 +878,7 @@ def _run_evasion(url, run, plugins, techniques, session, timeout, delay, control
 
         return evasion.run_evasion(url, run, plugins, techniques, session, timeout=timeout, controls=controls,
                                    max_requests=max_requests, delay=delay, on_progress=progress,
-                                   on_wait=waiting, on_planned=on_planned)
+                                   on_wait=waiting, on_planned=on_planned, should_stop=should_stop)
 
 
 def _count(n: int, word: str) -> str:
@@ -910,11 +933,14 @@ def _print_evasion(result: dict, verbose: bool) -> None:
         headers = ["Category", "Technique", "Variant", "Sent in", "Sent as", "Result"] + (["HTTP", "Why"] if verbose else [])
         body = []
         for row in shown:
-            word, colour = _RESULT_WORD.get(row.get("result"), (None, None))
+            word, colour = (("possibly held", ui.DEFENSE) if row.get("dropped")
+                            else _RESULT_WORD.get(row.get("result"), (None, None)))
             label = click.style(word, fg=colour) if word else ui.result_label(row["status"])
             if row.get("reached_app"):
                 label += click.style(", reached app", fg=ui.THROUGH)
-            cells = [row["category"], row.get("technique", ""), row.get("variant_id", ""), evasion.sent_as(row),
+            # Technique names and variant ids come from plugin files (local ones too): cleaned.
+            cells = [ui.clean(row["category"]), ui.clean(row.get("technique", "")), ui.clean(row.get("variant_id", "")),
+                     evasion.sent_as(row),
                      ui.truncate(row.get("wire_value", ""), 40), label]
             if verbose:
                 cells += [str(row["http_code"]), ui.dim(ui.truncate(row.get("reason", ""), 60))]
@@ -924,13 +950,14 @@ def _print_evasion(result: dict, verbose: bool) -> None:
     if by_family:
         ui.heading("By family")
         ui.table(["Family", "Held", "Got through", "Other"],
-                 [[family, entry["held"], click.style(str(entry["got_through"]), fg=ui.THROUGH)
+                 [[ui.clean(family), entry["held"], click.style(str(entry["got_through"]), fg=ui.THROUGH)
                    if entry["got_through"] else "0", ui.dim(str(entry["other"]))]
                   for family, entry in sorted(by_family.items())])
     if verbose and result.get("skipped_variants"):
         ui.heading("Skipped variants")
         ui.table(["Technique", "Variant", "Why"],
-                 [[s["technique"], s["variant_id"], ui.dim(s["reason"])] for s in result["skipped_variants"]],
+                 [[ui.clean(s["technique"]), ui.clean(s["variant_id"]), ui.dim(ui.clean(s["reason"]))]
+                  for s in result["skipped_variants"]],
                  shrink=2)
 
 
@@ -1057,7 +1084,7 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
             choices = evasion.technique_choices(loaded)
             raise click.UsageError(
                 f"Unknown technique{'' if len(unknown) == 1 else 's'} for --techniques: {', '.join(unknown)}. "
-                + (f"Choose from: {', '.join(choices)}." if choices else "No technique plugins are loaded."))
+                + (f"Choose from: {ui.clean(', '.join(choices))}." if choices else "No technique plugins are loaded."))
 
     placements = placements or ["query"]
     payloads = sum(len(p.get("payloads") or []) for p in plugins)
@@ -1070,13 +1097,18 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
     if placements != ["query"]:
         target_rows.append(("Sent in", ", ".join(sigtest.placement_name(pl) for pl in placements)
                             + ui.dim(f"  ({total_payloads} requests)")))
-    evasion_most = 0
+    evasion_most = evasion_need = 0
     if evasion_on:
         evasion_most = evasion.upper_bound(plugins, techniques, placements, evasion_controls, max_evasion_requests)
+        evasion_need = evasion.upper_bound(plugins, techniques, placements, evasion_controls, evasion.MAX_REQUESTS)
         count = len(techniques)
         target_rows.append(("Evasion", (f"{count} technique{'' if count == 1 else 's'}, up to {evasion_most} "
                                         f"more requests" if techniques else ui.dim("no technique plugins loaded"))))
     ui.rows(target_rows, indent="")
+    if evasion_on and techniques and evasion_need > max_evasion_requests:
+        ui.warning(f"Evasion may need up to {evasion_need} requests, over its limit of {max_evasion_requests}: "
+                   f"if the WAF blocks enough payloads to need more, it sends none. Raise the limit with "
+                   f"--max-evasion-requests {evasion_need}, or narrow it with --only or --techniques.")
     if not yes:
         _confirm_signatures(url, total_payloads, delay, evasion_most)
 

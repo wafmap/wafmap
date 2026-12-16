@@ -1,4 +1,5 @@
 """Technique plugins (1.4.0): the third plugin kind, its checks, loading and the plugin commands."""
+import json
 import copy
 
 import pytest
@@ -61,6 +62,13 @@ def _errors(plugin, strict=False):
 def _write(folder, name, data):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / name).write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+
+
+def _installed_by_1_4(community=True):
+    """The state.json a 1.4 update leaves: downloaded techniques are only loaded with it."""
+    state = updates.data_dir() / updates.STATE_NAME
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({"sequence": 1, "techniques_sequence": 1, "community": community}), encoding="utf-8")
 
 
 # ---- the kind and the validator ----
@@ -188,6 +196,7 @@ def test_downloaded_techniques_come_from_their_own_folder(monkeypatch):
     _write(updates.techniques_dir("official"), "sql-inline-comments.yaml", SQL_COMMENTS)
     _write(updates.techniques_dir("community"), "body.yaml", BODY_LIMIT)
     _write(updates.plugins_dir("official"), "stray.yaml", {**BODY_LIMIT, "name": "STRAY"})  # wrong folder
+    _installed_by_1_4()
     found = {p["name"]: p[loader.SOURCE_KEY] for p in loader.load_evasion_plugins()}
     assert found == {"SQL_INLINE_COMMENTS": "official", "BODY_INSPECTION_LIMIT": "community"}
     assert "STRAY" not in [p["name"] for p in loader.load_attack_plugins()]
@@ -199,9 +208,24 @@ def test_a_community_technique_never_replaces_an_official_one(monkeypatch):
     monkeypatch.setattr(loader, "extra_dirs", [])
     _write(updates.techniques_dir("official"), "a.yaml", SQL_COMMENTS)
     _write(updates.techniques_dir("community"), "a.yaml", {**SQL_COMMENTS, "version": "9.0.0"})
+    _installed_by_1_4()
     found = loader.load_evasion_plugins()
     assert [(p["name"], p["version"]) for p in found] == [("SQL_INLINE_COMMENTS", "1.0.0")]
     assert any("already uses that name" in w for w in loader.evasion_warnings)
+
+
+def test_downloads_an_older_engine_left_behind_are_not_loaded(monkeypatch):
+    """wafmap 1.2/1.3 rewrite state.json without techniques_sequence (update or reset) and can turn
+    community off: the technique files they leave behind aren't loaded."""
+    monkeypatch.setattr(loader, "extra_dirs", [])
+    monkeypatch.delenv(loader.PLUGINS_ENV, raising=False)
+    _write(updates.techniques_dir("official"), "sql-inline-comments.yaml", SQL_COMMENTS)
+    _write(updates.techniques_dir("community"), "body.yaml", BODY_LIMIT)
+    assert loader.load_evasion_plugins() == []  # never updated by 1.4 (or reset by 1.3: no state)
+    _installed_by_1_4(community=False)  # an older engine's update without --community
+    assert [p["name"] for p in loader.load_evasion_plugins()] == ["SQL_INLINE_COMMENTS"]
+    _installed_by_1_4(community=True)
+    assert len(loader.load_evasion_plugins()) == 2
 
 
 def test_reset_removes_downloaded_techniques():

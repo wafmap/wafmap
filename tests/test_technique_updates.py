@@ -189,8 +189,9 @@ def test_reset_and_bundled_only_cover_techniques(site):
     assert not (updates.data_dir() / "techniques").exists() and "EXTRA_TECHNIQUE" not in techniques()
 
 
-def test_an_older_engines_update_and_reset_leave_techniques_alone(site, monkeypatch):
-    """What 1.2 and 1.3 do to data_dir(): swap plugins/ only, and reset plugins/ and state.json only.
+def test_after_an_older_engines_update_its_left_over_techniques_are_not_loaded(site, monkeypatch):
+    """What 1.2 and 1.3 do to data_dir(): swap plugins/ only and rewrite state.json without the
+    techniques. The files stay, but 1.4 no longer loads them until its own next update.
     Simulated here with this version's plugins-only steps; the Hub runs the real old engines."""
     site.add_technique()
     site.write()
@@ -201,6 +202,9 @@ def test_an_older_engines_update_and_reset_leave_techniques_alone(site, monkeypa
     updates._swap_folder(root, staging, "plugins")
     (root / updates.STATE_NAME).write_text(json.dumps({"sequence": 100, "installed": {}}), encoding="utf-8")
     assert (root / "techniques/official/wafmap/extra-technique.yaml").is_file()
+    assert "EXTRA_TECHNIQUE" not in techniques()
+    site.write(sequence=101)
+    assert update("--from", str(site.root)).exit_code == 0
     assert "EXTRA_TECHNIQUE" in techniques()
 
 

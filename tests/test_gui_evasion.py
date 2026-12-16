@@ -37,6 +37,7 @@ def _job(client, url, **extra):
     ({"evasion": True, "evasion_controls": "some"}, "Evasion controls must be one of"),
     ({"evasion": True, "max_evasion_requests": 0}, "between 1 and 2000"),
     ({"evasion": True, "max_evasion_requests": 2001}, "between 1 and 2000"),
+    ({"evasion": True, "max_evasion_requests": 1e400}, "between 1 and 2000"),  # JSON Infinity
     ({"evasion": True, "techniques": 5}, "Techniques must be text"),
     ({"evasion": True, "techniques": "nonesuch"}, "Unknown techniques: nonesuch"),
 ])
@@ -116,3 +117,16 @@ def test_the_page_has_the_evasion_checkbox_collapsed():
     assert 'id="test-evasion"' in page and '<div id="test-evasion-options" hidden>' in page
     assert "Evasion: also test encoded and reshaped versions of blocked payloads" in page
     assert "bypass" not in page.lower()
+
+
+def test_a_local_technique_without_a_text_name_is_skipped(tmp_path, monkeypatch):
+    """A local technique plugin named null or a list is skipped by the loader, so /api/categories
+    (and the attack category picker with it) keeps working."""
+    (tmp_path / "bad.yaml").write_text("name: null\nfamily: syntax\napplies_to: any\nvariants:\n"
+                                       "  - id: up\n    transforms: [{case: upper}]\n", encoding="utf-8")
+    monkeypatch.setattr(plugin_loader, "extra_dirs", [str(tmp_path)])
+    names = [t["name"] for t in plugin_loader.load_evasion_plugins()]
+    assert None not in names
+    assert any("name must be a non-empty string" in w for w in plugin_loader.evasion_warnings)
+    response = create_app().test_client().get("/api/categories")
+    assert response.status_code == 200 and "techniques" in response.get_json()

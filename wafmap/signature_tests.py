@@ -387,7 +387,15 @@ def baseline_request(session, url: str, timeout: int, hosts: Optional[Set[str]] 
         error = (f"The normal request was already blocked ({reason}), so payload results would mean "
                  "nothing. The site may be blocking this User-Agent or your network: try the "
                  "User-Agent \"random\" for a real browser one, or check that you can reach the site.")
-    return {"status_code": code, "blocked": blocked, "vendor": block[0] if block else None, "error": error}
+    return {"status_code": code, "blocked": blocked, "vendor": block[0] if block else None, "error": error,
+            "final_url": _without_baseline_param(str(getattr(resp, "url", "") or url))}
+
+
+def _without_baseline_param(url: str) -> str:
+    """The URL a normal request ended at (after redirects), without the ?q=wafmap it carried."""
+    parts = urlsplit(url)
+    pairs = [p for p in parts.query.split("&") if p and p != f"{DEFAULT_PARAM}={BASELINE_VALUE}"]
+    return parts._replace(query="&".join(pairs)).geturl()
 
 
 def _host(url: str) -> str:

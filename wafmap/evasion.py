@@ -252,7 +252,7 @@ def run_evasion(
     result["variants_planned"] = len(plan) + len(result["skipped_variants"])
     shapes = {item["shape"] for item in plan}
     moved = {item["moved_key"] for item in plan if item["moved_key"]}
-    planned = 1 + len(shapes) + len(moved) + len(plan) + len(plan) // RECHECK_AFTER_HELD
+    planned = 2 + len(shapes) + len(moved) + len(plan) + len(plan) // RECHECK_AFTER_HELD
     result["planned_requests"] = planned
     if on_planned:
         on_planned(planned)
@@ -260,11 +260,11 @@ def run_evasion(
         return _not_run(result, "no technique fits the blocked payloads")
     if planned > max_requests:
         return _not_run(result, f"it needs up to {planned} requests, more than the limit of {max_requests}; "
-                                "narrow it with fewer categories or techniques, or raise the limit")
+                                f"raise the limit to {planned}, or narrow it with fewer categories or techniques")
     normal_status = (signature_result.get("baseline") or {}).get("status_code")
     with exact_send.exact_sending(session):
         return _send_plan(url, session, timeout, delay, plan, result, normal_status, on_progress, should_stop,
-                          on_wait)
+                          on_wait, max_requests)
 
 
 def _technique_info(technique: dict) -> dict:
@@ -274,7 +274,7 @@ def _technique_info(technique: dict) -> dict:
 
 
 def _plan(picked, plugins, techniques, by_key, result) -> List[dict]:
-    plan = []
+    plan, planned = [], set()
     for row in picked:
         found = _find_payload(plugins, row)
         if not found:
@@ -285,6 +285,15 @@ def _plan(picked, plugins, techniques, by_key, result) -> List[dict]:
         row_placement = str(row.get("placement") or "query")
         sent_in = et.sent_in(plugin, row_placement if sig.movable(plugin) else "query")
         can_move = sig.movable(plugin)
+        if sent_in == "path":
+            # The signature run sends a path payload through the HTTP library, which rewrites it
+            # (removes ../ segments, cuts at #): the control isn't the bytes a variant would be
+            # compared with, and the path's own normal request is usually a 404. Not reshaped.
+            result["skipped_variants"].append({"technique": "", "variant_id": "", "control_id": _control_id(row),
+                                               "reason": "payloads sent in the URL path aren't reshaped: the "
+                                                         "signature run's request for them was rewritten by the "
+                                                         "HTTP library, so there is no exact control to compare with"})
+            continue
         for technique in techniques:
             if not applies(technique, base_plugin):
                 continue
@@ -302,6 +311,14 @@ def _plan(picked, plugins, techniques, by_key, result) -> List[dict]:
                 if et.same_as_plain(rendered, value, sent_in):
                     result["skipped_variants"].append({**skip, "reason": "same as the plain payload"})
                     continue
+                # A variant that moves the payload sends the same request whichever placement the
+                # control came from: plan it once.
+                key = (row.get("plugin_id"), row.get("id"), sig.plugin_id(technique), str(variant.get("id", "")),
+                       rendered.placement, rendered.wire, rendered.duplicate, rendered.content_type,
+                       rendered.pad_bytes)
+                if key in planned:
+                    continue
+                planned.add(key)
                 moved_key = None
                 if rendered.placement != sent_in:
                     existing = by_key.get((row.get("plugin_id"), row.get("id"), rendered.placement))
@@ -326,7 +343,11 @@ def _send_one(session, url, plugin, rendered, timeout, settings):
         if sig._client_url(prepared.url) != prepared.url:
             raise _CantSendExactly("it can't be sent exactly through an https:// proxy")
         prepared.__dict__.pop(exact_send.EXACT_ATTR, None)
-    return session.send(prepared, timeout=timeout, allow_redirects=True, proxies=settings["proxies"],
+    # Never through a redirect: requests would send the next hop the ordinary way (rewritten), and
+    # the verdict would be about bytes that aren't the variant. Variants go to the address the
+    # normal request ended at, so a site's own redirects (http to https, a trailing slash) are behind
+    # them; one a variant still gets is an answer of its own ("answered differently").
+    return session.send(prepared, timeout=timeout, allow_redirects=False, proxies=settings["proxies"],
                         verify=settings["verify"], cert=settings["cert"])
 
 
@@ -350,16 +371,35 @@ def _classify_sent(send, plugin, normal_status, timeout, match_block, recheck) -
         return "ERR", verdict, None
     verdict = sig.classify(resp, plugin, normal_status, match_block)
     code = resp.status_code
+    # Not blocked, but not the normal answer either: another kind of answer, or another error status
+    # (a strict origin's 400 where the page normally 404s). Neither held nor got through.
     if (verdict["status"] == sig.PASSED and not verdict["reached_app"] and normal_status
-            and code // 100 != normal_status // 100):
+            and (code // 100 != normal_status // 100 or (code >= 400 and code != normal_status))):
         verdict = {"status": sig.ERROR, "vendor": None, "reached_app": False,
                    "reason": f"answered differently from the normal request (HTTP {code}; the normal request "
                              f"got HTTP {normal_status}): neither held nor got through"}
     return code, verdict, resp
 
 
+class _OverBudget(Exception):
+    pass
+
+
 def _send_plan(url, session, timeout, delay, plan, result, normal_status, on_progress, should_stop,
-               on_wait) -> dict:
+               on_wait, max_requests: int = MAX_REQUESTS) -> dict:
+    try:
+        return _send_plan_within(url, session, timeout, delay, plan, result, normal_status, on_progress,
+                                 should_stop, on_wait, max_requests)
+    except _OverBudget:
+        result["stopped"] = (f"Stopped at the request limit of {max_requests}: sent {len(result['rows'])} of "
+                             f"{len(plan)} variants. Dropped connections and HTTP 429 retries each needed an "
+                             "extra request; raise the limit to send the rest.")
+        result["summary"] = summarize(result["rows"], result)
+        return result
+
+
+def _send_plan_within(url, session, timeout, delay, plan, result, normal_status, on_progress, should_stop,
+                      on_wait, max_requests) -> dict:
     hosts: set = set()
     probe = session.prepare_request(requests.Request("GET", url))
     settings = session.merge_environment_settings(probe.url, {}, None, session.verify, session.cert)
@@ -369,12 +409,23 @@ def _send_plan(url, session, timeout, delay, plan, result, normal_status, on_pro
     moved: Dict[Tuple, Optional[str]] = {}
 
     def sent() -> None:
+        """Count one request about to go out; the limit is a hard cap (_OverBudget at it)."""
+        if result["sent_requests"] >= max_requests:
+            raise _OverBudget
         result["sent_requests"] += 1
+
+    def recheck_after_drop(plugin, normal_shape, shape_status) -> Optional[str]:
+        sent()
+        return _recheck(session, target[0], plugin, normal_shape, timeout, settings, shape_status)
+
+    target = [url]  # where variants go: the address the normal request ends at (after same-site redirects)
 
     def client_check() -> Optional[str]:
         """None when wafmap's normal request still gets through; else why not."""
         sent()
         check = sig.baseline_request(session, url, timeout, hosts)
+        if check.get("final_url") and sig._host(check["final_url"]) in hosts:
+            target[0] = check["final_url"]
         if check.get("status_code") is None:
             return "the site no longer answers wafmap's normal request"
         if check.get("blocked"):
@@ -388,6 +439,16 @@ def _send_plan(url, session, timeout, delay, plan, result, normal_status, on_pro
         result["stopped"] = f"Stopped by you: sent {len(result['rows'])} of {len(plan)} variants."
         result["summary"] = summarize(result["rows"], result)
         return result
+
+    def recheck_held(rows: List[dict]) -> Optional[str]:
+        """Is wafmap's normal request still answered? If not, these held rows were the client being
+        refused, not the WAF holding: they become errors."""
+        refused = client_check()
+        if refused:
+            for held in rows:
+                held.update(status=sig.ERROR, result=None, basis=None, got_through_transformed=False,
+                            reason="the site was refusing every request from wafmap")
+        return refused
 
     refused = client_check()
     if refused:
@@ -403,9 +464,9 @@ def _send_plan(url, session, timeout, delay, plan, result, normal_status, on_pro
             # The request shape's own normal request, once.
             if item["shape"] not in normals:
                 normal = _normal_version(rendered)
-                normals[item["shape"]] = _shape_check(session, url, plugin, normal, timeout, settings, match_block,
-                                                      normal_status)
                 sent()
+                normals[item["shape"]] = _shape_check(session, target[0], plugin, normal, timeout, settings, match_block,
+                                                      normal_status)
             shape = normals[item["shape"]]
             if shape["skip"]:
                 result["skipped_variants"].append({**skip, "reason": f"{_shape_words(rendered)}: {shape['skip']}"})
@@ -418,7 +479,7 @@ def _send_plan(url, session, timeout, delay, plan, result, normal_status, on_pro
                     sent()
                     try:
                         _, verdict, _ = _classify_sent(
-                            lambda: _send_one(session, url, plugin, plain, timeout, settings), plugin,
+                            lambda: _send_one(session, target[0], plugin, plain, timeout, settings), plugin,
                             shape["status_code"], timeout, match_block, lambda: None)
                     except _CantSendExactly as exc:
                         verdict = {"status": sig.ERROR, "reason": str(exc)}
@@ -436,9 +497,9 @@ def _send_plan(url, session, timeout, delay, plan, result, normal_status, on_pro
                 try:
                     sent()
                     code, verdict, resp = _classify_sent(
-                        lambda: _send_one(session, url, plugin, rendered, timeout, settings), plugin,
+                        lambda: _send_one(session, target[0], plugin, rendered, timeout, settings), plugin,
                         shape["status_code"], timeout, match_block,
-                        lambda: _recheck(session, url, plugin, normal_shape, timeout, settings, shape["status_code"]))
+                        lambda: recheck_after_drop(plugin, normal_shape, shape["status_code"]))
                 except _CantSendExactly as exc:
                     result["sent_requests"] -= 1
                     code, verdict, resp = None, None, None
@@ -492,14 +553,19 @@ def _send_plan(url, session, timeout, delay, plan, result, normal_status, on_pro
             else:
                 held_in_a_row, since_check = 0, []
             if held_in_a_row >= RECHECK_AFTER_HELD:
-                refused = client_check()
+                refused = recheck_held(since_check)
                 if refused:
-                    for held in since_check:
-                        held.update(status=sig.ERROR, result=None, basis=None, got_through_transformed=False,
-                                    reason="the site was refusing every request from wafmap")
                     result["stopped"] = f"Stopped early: {refused}."
                     break
                 held_in_a_row, since_check = 0, []
+        else:
+            # Held results since the last check, at the end of the run: one more check, so a client
+            # blocked near the end isn't reported as a WAF that held.
+            if since_check:
+                refused = recheck_held(since_check)
+                if refused:
+                    result["stopped"] = (f"After the last variant, {refused}. The last {len(since_check)} held "
+                                         "results are errors.")
     result["summary"] = summarize(result["rows"], result)
     return result
 
@@ -545,7 +611,10 @@ def _recheck(session, url, plugin, normal: et.Rendered, timeout, settings, norma
 def _row(item: dict, code: Any, verdict: dict) -> dict:
     rendered, technique, variant = item["rendered"], item["technique"], item["variant"]
     row = sig._row(item["plugin"], item["payload"], code, verdict, rendered.placement)
-    result = HELD if verdict["status"] == sig.BLOCKED else GOT_THROUGH if verdict["status"] == sig.PASSED else None
+    # A dropped connection is only a possible block (the signature run's "dropped" basis): neither
+    # held nor got through, counted apart as possibly held.
+    result = (HELD if verdict["status"] == sig.BLOCKED and not verdict.get("dropped")
+              else GOT_THROUGH if verdict["status"] == sig.PASSED else None)
     row.update({
         "technique": str(technique.get("name", "")),
         "technique_id": sig.plugin_id(technique),
@@ -650,14 +719,31 @@ def upper_bound(plugins: List[dict], techniques: List[dict], placements: List[st
                              "id": str(payload.get("id", ""))})
     if not rows or not techniques:
         return 0
-    picked = pick_controls({"rows": rows}, controls)
+    # Every payload is planned as a control: which one the WAF blocks first isn't known yet, and
+    # payloads differ in which variants they get (same-as-plain, length). With one control per
+    # category and placement, the bound takes that group's largest payload.
     by_key = {(r["plugin_id"], r["id"], r["placement"]): r for r in rows}
-    plan = _plan(picked, plugins, techniques, by_key, {"skipped_variants": []})
+    plan = _plan(pick_controls({"rows": rows}, "all"), plugins, techniques, by_key, {"skipped_variants": []})
     if not plan:
         return 0
+    if controls == "first":
+        per_control: Dict[str, int] = {}
+        group_of: Dict[str, Tuple] = {}
+        for item in plan:
+            per_control[item["control_id"]] = per_control.get(item["control_id"], 0) + 1
+            group_of[item["control_id"]] = (item["row"].get("category"), item["row"].get("placement"))
+        largest: Dict[Tuple, int] = {}
+        for control, n in per_control.items():
+            largest[group_of[control]] = max(largest.get(group_of[control], 0), n)
+        variants = sum(largest.values())
+    else:
+        variants = len(plan)
     shapes = {item["shape"] for item in plan}
-    moved = {item["moved_key"] for item in plan if item["moved_key"]}
-    count = 1 + len(shapes) + len(moved) + len(plan) + len(plan) // RECHECK_AFTER_HELD
+    # A moved payload's plain request is needed whenever the signature run didn't send it there
+    # (that placement skipped, say): counted for every moved variant's payload and placement.
+    moved = {(item["row"]["plugin_id"], item["row"]["id"], item["rendered"].placement) for item in plan
+             if item["rendered"].placement != item["row"]["placement"]}
+    count = 2 + len(shapes) + len(moved) + variants + variants // RECHECK_AFTER_HELD
     return min(count, max(1, min(int(max_requests), MAX_REQUESTS)))
 
 
@@ -666,12 +752,18 @@ def headline(summary: dict) -> Tuple[str, str]:
     if summary.get("not_run"):
         return "Evasion wasn't run.", "unknown"
     answered, held, through = summary.get("variants_answered", 0), summary.get("held", 0), summary.get("got_through", 0)
+    dropped = summary.get("dropped", 0)
+    possibly = (f"{dropped} variant{'s' if dropped != 1 else ''} only dropped the connection (possibly held)"
+                if dropped else "")
     if not answered:
-        return "No variant got a usable response.", "unknown"
+        return ((f"No variant got a clear answer: {possibly}." if possibly else "No variant got a usable response."),
+                "unknown")
     controls = summary.get("controls", 0)
     text = (f"Held against {held} of {answered} variant{'s' if answered != 1 else ''} "
             f"(from {controls} blocked payload{'s' if controls != 1 else ''})")
     text += f"; {through} got through." if through else "."
+    if possibly:
+        text += f" Another {possibly}."
     if not summary.get("judged"):
         text += " Too few variants to judge."
     return text, ("through" if through else "defense")

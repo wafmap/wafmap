@@ -637,13 +637,15 @@ def _evasion_html(ev: Any) -> str:
     rows = sorted(ev.get("rows") or [], key=lambda r: {"got_through": 0, None: 1, "held": 2}.get(r.get("result"), 1))
     body = []
     for row in rows:
-        word, css = _EVASION_WORDS.get(row.get("result"), _RESULT_WORDS.get(str(row.get("status")), ("", "")))
+        word, css = (("Possibly held", "blocked") if row.get("dropped") else
+                     _EVASION_WORDS.get(row.get("result"), _RESULT_WORDS.get(str(row.get("status")), ("", ""))))
         code = row.get("http_code")
         response = f"HTTP {code}" if str(code).isdigit() else str(code)
         why = f'<div class="small">{_e(row.get("reason"))}</div>' if row.get("reason") and row.get("result") is None else ""
         body.append(f'<tr><td><span class="pill {css}">{_e(word)}</span></td>'
                     f'<td>{_e(_category_name(row.get("category")))}<div class="small">{_e(row.get("id"))}</div></td>'
-                    f'<td>{_e(row.get("technique"))}<div class="small">{_e(row.get("variant_id"))}</div></td>'
+                    f'<td style="overflow-wrap:anywhere">{_e(row.get("technique"))}'
+                    f'<div class="small">{_e(row.get("variant_id"))}</div></td>'
                     f'<td>{_e(evasion.sent_as(row))}</td>'
                     f'<td>{_shown_payload(row.get("wire_value", ""))}</td><td>{_e(response)}{why}</td></tr>')
     if body:

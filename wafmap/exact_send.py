@@ -19,6 +19,7 @@ way. What it can't do: an `https://` proxy (TLS to the proxy itself); `can_send_
 so before anything is sent. Each request uses its own connection.
 """
 import http.client
+import os
 import ssl
 import urllib.parse
 from contextlib import contextmanager
@@ -87,15 +88,26 @@ class ExactAdapter(BaseAdapter):
         host, port = parts.hostname, parts.port or (443 if https else 80)
         origin = f"{parts.scheme}://{parts.netloc}"
         target = request.url[len(origin):] or "/"
+        # Never user:password@ from the URL in Host or a proxy's request line.
+        host_header = parts.netloc.rpartition("@")[2]
+        bare_origin = f"{parts.scheme}://{host_header}"
         connect, read = _timeouts(timeout)
         proxy = select_proxy(request.url, proxies or {})
         context = None
         if https:
             if verify is False:  # wafmap never turns certificate checks off, and this path can't either
                 raise requests.exceptions.SSLError("certificate checks can't be turned off", request=request)
-            context = ssl.create_default_context(cafile=_cafile(verify))
-            if cert:
-                context.load_cert_chain(*(cert if isinstance(cert, tuple) else (cert,)))
+            cafile = _cafile(verify)
+            try:
+                if cafile and os.path.isdir(cafile):  # requests accepts a folder of CA certificates too
+                    context = ssl.create_default_context(capath=cafile)
+                else:
+                    context = ssl.create_default_context(cafile=cafile)
+                if cert:
+                    context.load_cert_chain(*(cert if isinstance(cert, tuple) else (cert,)))
+            except OSError as exc:  # ssl.SSLError is an OSError too
+                raise requests.exceptions.RequestException(
+                    f"the CA certificates or client certificate can't be read ({exc})", request=request) from exc
         proxy_headers = {}
         if proxy:
             p = urllib.parse.urlsplit(proxy)
@@ -108,7 +120,7 @@ class ExactAdapter(BaseAdapter):
                 conn.set_tunnel(host, port, headers=proxy_headers)
             else:
                 conn = http.client.HTTPConnection(p.hostname, p.port or 80, timeout=connect)
-                target = origin + target  # absolute form, to the proxy
+                target = bare_origin + target  # absolute form, to the proxy
         elif https:
             conn = http.client.HTTPSConnection(host, port, context=context, timeout=connect)
         else:
@@ -119,7 +131,7 @@ class ExactAdapter(BaseAdapter):
             phase = "send"
             conn.putrequest(request.method, target, skip_host=True, skip_accept_encoding=True)
             if not any(name.lower() == "host" for name in request.headers):
-                conn.putheader("Host", parts.netloc)
+                conn.putheader("Host", host_header)
             for name, value in request.headers.items():
                 conn.putheader(name, value)
             if proxy and not https:
@@ -153,9 +165,16 @@ class ExactAdapter(BaseAdapter):
         try:
             if not stream:
                 response.content  # read it all now, then close: each exact request has its own connection
-        except (OSError, http.client.HTTPException, requests.RequestException) as exc:
+        except requests.RequestException as exc:
             conn.close()
-            raise requests.exceptions.ConnectionError(exc, request=request) from exc
+            if isinstance(exc, requests.ConnectionError):  # what requests raises for a body cut short
+                raise requests.exceptions.ChunkedEncodingError(exc, request=request) from exc
+            raise
+        except (OSError, http.client.HTTPException) as exc:
+            # The status line and headers came: a body that breaks off is an error, never a drop
+            # (a dropped connection is how some WAFs block). requests raises the same.
+            conn.close()
+            raise requests.exceptions.ChunkedEncodingError(exc, request=request) from exc
         finally:
             if not stream:
                 conn.close()

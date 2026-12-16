@@ -828,7 +828,7 @@ HTML_PAGE = r"""<!doctype html>
       const rows = (ev.rows || []).map((r, i) => [r, i]).sort((a, b) => ((RANK[a[0].result] ?? 1) - (RANK[b[0].result] ?? 1)) || a[1] - b[1]);
       const table = rows.length ? '<div class="table-wrap"><table class="cards"><thead><tr><th>Result</th><th>Category</th><th>Technique</th><th>Sent in</th><th>Sent as</th><th>Response</th></tr></thead><tbody>' +
         rows.map(([r, i]) => {
-          const [tag, text] = WORD[r.result] || STATUS[r.status] || ["error", r.status || "Error"];
+          const [tag, text] = r.dropped ? ["blocked", "Possibly held"] : WORD[r.result] || STATUS[r.status] || ["error", r.status || "Error"];
           const code = r.http_code ? "HTTP " + r.http_code : "";
           const why = r.result == null && r.reason && r.reason !== code ? r.reason : "";
           return '<tr class="row-' + tag + '"><td class="c-result"><span class="tag ' + tag + '">' + text + "</span>" +
@@ -1168,7 +1168,7 @@ def _int_field(payload: Dict[str, Any], name: str, default: Optional[int], low: 
         if isinstance(value, bool):
             raise ValueError
         number = int(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: JSON's Infinity
         raise BadInput(message) from None
     if not low <= number <= high:
         raise BadInput(message)

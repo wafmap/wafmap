@@ -374,6 +374,10 @@ def render(value: str, transforms: List[Any], placement: str, seed: str = "") ->
     for step in transforms:
         name, params = _step(step)
         out.steps.append(name)
+        # Checked after every step, not only at the end: 8 replace steps can each grow the text a
+        # lot, and the whole chain would build gigabytes before a final check.
+        if len(out.value) > MAX_VALUE_BYTES or len(out.value.encode("utf-8")) > MAX_VALUE_BYTES:
+            raise TransformError(f"longer than {MAX_VALUE_BYTES // 1024} KB once transformed")
         if name == "case":
             out.value = _case(out.value, _choice(params, "mode", CASE_MODES, None)[0], seed)
         elif name == "replace":
@@ -390,11 +394,20 @@ def render(value: str, transforms: List[Any], placement: str, seed: str = "") ->
             out.content_type = params
         elif name == "pad_body":
             out.pad_bytes = params["bytes"] if isinstance(params, dict) else params
+            if out.pad_bytes > DEFAULT_PAD_CAP:
+                raise TransformError(f"pads the body to {out.pad_bytes // 1024} KB, over the "
+                                     f"{DEFAULT_PAD_CAP // 1024} KB a run sends")
         else:
             raise TransformError(f"unknown transform {name!r}")
     if len(out.value.encode("utf-8")) > MAX_VALUE_BYTES:
         raise TransformError(f"longer than {MAX_VALUE_BYTES // 1024} KB once transformed")
     out.placement = target
+    if (target in ("cookie", "header") and normal_wire(target, out.value) != out.value
+            and normal_wire(target, value) == value):
+        # A cookie or header can't carry tabs or line breaks as they are: wafmap would send them
+        # percent-encoded, which neither the app nor most WAFs decode there. Meaningless, so not sent.
+        raise TransformError("adds characters a cookie or header can't carry as they are (such as tabs or "
+                             "line breaks)")
     if encoding_name == "percent_encode":
         settings = _settings(encoding_params, {"chars": (("all",), "all"), "hex": (HEX_CASES, "upper")})[0]
         out.wire, out.encoding = _percent_all(out.value, settings["hex"]), encoding_name

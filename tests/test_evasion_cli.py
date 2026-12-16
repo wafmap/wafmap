@@ -99,8 +99,15 @@ def test_over_the_limit_sends_nothing_more(run_cli):
     run, _, server = run_cli
     before = len(server.seen)
     out = _plain(run("--evasion", "--max-evasion-requests", "3").output)
-    assert "more than the limit of 3" in out
+    assert "more than the limit of 3" in out and "raise the limit to" in out
+    assert "Evasion may need up to" in out and "--max-evasion-requests" in out  # said before the run
+    assert out.index("Evasion may need up to") < out.index("more than the limit of 3")
     assert len(server.seen) - before == 2  # the signature run's normal request and its one payload
+
+
+def test_no_limit_warning_when_it_fits(run_cli):
+    run, _, _ = run_cli
+    assert "Evasion may need up to" not in _plain(run("--evasion").output)
 
 
 @pytest.mark.parametrize("args", [["--techniques", "encoding"], ["--evasion-controls", "all"],
@@ -133,3 +140,33 @@ def test_select_techniques_and_upper_bound():
     assert evasion.upper_bound([SQL_PLUGIN], [CASE, ENCODINGS, BODY], ["query"]) >= 7
     assert evasion.upper_bound([SQL_PLUGIN], [CASE, ENCODINGS, BODY], ["query"], max_requests=5) == 5
     assert evasion.upper_bound([SQL_PLUGIN], [], ["query"]) == 0
+
+
+def test_ctrl_c_stops_evasion_and_keeps_the_results(run_cli, monkeypatch):
+    """The first Ctrl-C during Evasion only asks it to stop (both parts are kept); a second one aborts.
+    The previous Ctrl-C handler is put back afterwards."""
+    import signal
+
+    run, _, _ = run_cli
+    cli_module = run.cli
+    before = signal.getsignal(signal.SIGINT)
+    seen = {}
+
+    def fake_run(url, signature, plugins, techniques, session, should_stop=None, **kwargs):
+        signal.raise_signal(signal.SIGINT)
+        seen["first"] = should_stop()
+        try:
+            signal.raise_signal(signal.SIGINT)
+        except KeyboardInterrupt:
+            seen["second"] = "aborted"
+        return {"rows": [], "summary": evasion.summarize([]), "techniques": [], "controls": 0, "not_run": None,
+                "stopped": "Stopped by you: sent 0 of 5 variants.", "planned_requests": 5, "sent_requests": 0,
+                "skipped_variants": [], "rate_limit_waits": 0}
+
+    monkeypatch.setattr(evasion, "run_evasion", fake_run)
+    result = run("--evasion")
+    assert result.exit_code == 0, result.output
+    assert seen == {"first": True, "second": "aborted"}
+    out = _plain(result.output)
+    assert "Stopped by you" in out and "SQL_Injection" in out  # the signature rows are still printed
+    assert signal.getsignal(signal.SIGINT) is before

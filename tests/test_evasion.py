@@ -1,4 +1,5 @@
 """The evasion phase (1.4.0): controls, planning, exact sending, checks and results, against a fake WAF."""
+import socket
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -59,6 +60,10 @@ class FakeWaf(BaseHTTPRequestHandler):
                          self.headers.get("User-Agent", "")])
         if "OR '1'='1" in seen:
             return self._send(403, b"blocked")
+        if self.state.get("drop_variants") and "'1'='1" in urllib.parse.unquote_plus(seen).lower():
+            self.close_connection = True  # a WAF that resets the connection on what it decodes as an attack
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return None
         return self._send(200, b"ok")
 
     def _send(self, code, body):
@@ -81,7 +86,7 @@ class FakeWaf(BaseHTTPRequestHandler):
 @pytest.fixture
 def waf():
     FakeWaf.seen = []
-    FakeWaf.state = {"block_all": False}
+    FakeWaf.state = {"block_all": False, "drop_variants": False}
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeWaf)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}/t", FakeWaf
@@ -195,6 +200,52 @@ def test_over_budget_nothing_is_sent(waf):
     result = evasion.run_evasion(url, signature, [SQL_PLUGIN], [CASE, ENCODINGS, BODY], session, max_requests=3)
     assert "more than the limit of 3" in result["not_run"] and server.seen == [] and result["sent_requests"] == 0
     assert result["planned_requests"] > 3
+
+
+def test_a_variant_that_moves_the_payload_is_planned_once(waf):
+    """With every placement, a variant with `placement: form` sends the same request whichever
+    placement the control came from: it is sent once, not once per placement."""
+    url, server = waf
+    session = requests.Session()
+    signature = _signature(url, [SQL_PLUGIN], session, placements=["query", "json", "cookie"])
+    assert len(evasion.pick_controls(signature)) == 3
+    result = evasion.run_evasion(url, signature, [SQL_PLUGIN], [BODY], session)
+    form_8k = [r for r in result["rows"] if r["variant_id"] == "form_8k"]
+    assert len(form_8k) == 1
+    bodies = [s for s in server.seen if s["method"] == "POST" and len(s["body"]) > 8000 and b"OR" in s["body"]]
+    assert len(bodies) == 1
+
+
+def test_the_request_limit_is_a_hard_cap(waf):
+    """Each dropped connection costs one more request (the shape's normal request after it): the
+    limit still holds, the count is exact, and the phase stops with what it has."""
+    url, server = waf
+    session = requests.Session()
+    signature = _signature(url, [SQL_PLUGIN], session)
+    server.state["drop_variants"] = True
+    planned = evasion.run_evasion(url, signature, [SQL_PLUGIN], [CASE, ENCODINGS], session,
+                                  max_requests=1)["planned_requests"]
+    server.seen.clear()
+    result = evasion.run_evasion(url, signature, [SQL_PLUGIN], [CASE, ENCODINGS], session, max_requests=planned)
+    assert len(server.seen) == result["sent_requests"] <= planned
+    assert result["stopped"].startswith(f"Stopped at the request limit of {planned}")
+    assert result["summary"]
+
+
+def test_a_dropped_connection_is_only_possibly_held(waf):
+    """A WAF that resets the connection on a variant: the row is a possible block, never counted as
+    held (a backend that crashes on encoded input would otherwise look like a strong WAF)."""
+    url, server = waf
+    session = requests.Session()
+    signature = _signature(url, [SQL_PLUGIN], session)
+    server.state["drop_variants"] = True
+    result = evasion.run_evasion(url, signature, [SQL_PLUGIN], [CASE], session)
+    row = _by_variant(result)["alternate"]
+    assert row["dropped"] and row["result"] is None and not row["got_through_transformed"]
+    summary = result["summary"]
+    assert summary["held"] == 0 and summary["dropped"] == 1 and summary["resilience"] is None
+    text, kind = evasion.headline(summary)
+    assert "possibly held" in text and kind == "unknown"
 
 
 def test_a_client_blocked_after_the_signature_run_stops_it(waf):

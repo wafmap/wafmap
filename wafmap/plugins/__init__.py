@@ -175,9 +175,16 @@ def _with_downloads(kind: str, bundled_dir: str, warnings: List[str]) -> list:
         return plugins
     from wafmap import updates
 
+    state = updates.read_state() if kind == "technique" else {}
     for source in (OFFICIAL, COMMUNITY):
         folder = updates.techniques_dir(source) if kind == "technique" else updates.plugins_dir(source)
         if not folder.is_dir():
+            continue
+        # wafmap 1.2/1.3 update and reset only plugins/ and state.json: when one of them last
+        # changed this folder (no techniques_sequence, or community turned off), the techniques it
+        # left behind are no longer what the user installed, so they aren't loaded.
+        if kind == "technique" and (not isinstance(state.get("techniques_sequence"), int)
+                                    or (source == COMMUNITY and state.get("community") is not True)):
             continue
         by_name = {_name(p): i for i, p in enumerate(plugins)}
         for plugin in _tagged(load_plugins(str(folder), warnings), source):

@@ -663,6 +663,8 @@ def technique_findings(plugin: dict) -> Tuple[List[dict], Dict[int, dict], List[
     errors: List[dict] = []
     bad: Dict[int, dict] = {}
     warnings: List[dict] = []
+    if not isinstance(plugin.get("name"), str) or not plugin["name"].strip():
+        errors.append(finding(ERROR, "name", "must be a non-empty string"))
     if plugin.get("family") not in FAMILIES:
         errors.append(finding(ERROR, "family", "must be " + ", ".join(FAMILIES)))
     if "applies_to" not in plugin:
