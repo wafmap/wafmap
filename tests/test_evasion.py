@@ -212,8 +212,11 @@ def test_a_client_blocked_mid_run_turns_held_rows_into_errors(waf):
     signature = _signature(url, [SQL_PLUGIN], session)
     many = technique("MANY", "syntax", [(f"v{i}", [{"replace": {" ": " " * (i + 2)}}]) for i in range(14)])
 
+    answered = []
+
     def progress(done, _name):
-        if done == 2:
+        answered.append(done)
+        if len(answered) == 2:
             server.state["block_all"] = True  # from the third variant on, everything is refused
 
     result = evasion.run_evasion(url, signature, [SQL_PLUGIN], [many], session, on_progress=progress)
@@ -319,3 +322,14 @@ def test_an_https_proxy_sends_only_what_the_client_leaves_alone():
     with pytest.raises(evasion._CantSendExactly, match="https:// proxy"):
         evasion._send_one(session, "http://wafmap.invalid/t", {}, et.render("'", [{"percent_u": None}], "query"),
                           1, settings)
+
+
+def test_progress_counts_requests_against_the_planned_total(waf):
+    url, _ = waf
+    session = requests.Session()
+    signature = _signature(url, [SQL_PLUGIN], session)
+    planned, seen = [], []
+    result = evasion.run_evasion(url, signature, [SQL_PLUGIN], [CASE, ENCODINGS], session,
+                                 on_planned=planned.append, on_progress=lambda done, _n: seen.append(done))
+    assert seen and seen == sorted(seen) and seen[-1] <= planned[0]
+    assert seen[-1] == min(result["sent_requests"], result["planned_requests"])

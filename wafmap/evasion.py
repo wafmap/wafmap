@@ -472,7 +472,9 @@ def _send_plan(url, session, timeout, delay, plan, result, normal_status, on_pro
             row = _row(item, code, verdict)
             result["rows"].append(row)
             if on_progress:
-                on_progress(len(result["rows"]), str(item["technique"].get("name", "")))
+                # Requests sent so far, against the planned total given to on_planned.
+                on_progress(min(result["sent_requests"], result["planned_requests"]),
+                            str(item["technique"].get("name", "")))
             rate_limited_in_a_row = rate_limited_in_a_row + 1 if verdict["status"] == sig.RATE_LIMITED else 0
             down_in_a_row = down_in_a_row + 1 if verdict.get("site_down") else 0
             if down_in_a_row >= sig.STOP_AFTER_SITE_DOWN:

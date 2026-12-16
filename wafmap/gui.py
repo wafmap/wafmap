@@ -34,6 +34,7 @@ from .rate_limiter import MAX_RPS, MAX_RUNTIME_SECONDS, RATE_LIMIT_USER_AGENT, t
 from .request_options import RequestOptionError, RequestOptions, build as build_request_options
 from .report import now_timestamp, render_html_report
 from . import signature_tests as sigtest
+from . import evasion
 from . import WEBSITE_URL, __version__, user_agent as wafmap_user_agent
 
 GUI_USER_AGENT = wafmap_user_agent("web UI")
@@ -151,6 +152,9 @@ HTML_PAGE = r"""<!doctype html>
     .check small { display: block; color: var(--muted); font-size: .8rem; }
     .check.consent { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #0b1430; }
     .check.consent b { font-weight: 600; }
+    .evasion { border: 1px solid var(--line); border-radius: 8px; padding: 4px 12px 10px; }
+    .evasion > .check b { font-weight: 600; }
+    .evasion .options { margin-top: 8px; }
     .caution { color: var(--muted); font-size: .84rem; margin: 0; }
     .caution b { color: var(--text); font-weight: 600; }
     .cats { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -281,7 +285,8 @@ HTML_PAGE = r"""<!doctype html>
       table.cards td { display: block; padding: 0; border: 0; }
       table.cards .c-cat { grid-row: 1; grid-column: 1; }
       table.cards .c-result { grid-row: 1; grid-column: 2; text-align: right; }
-      table.cards .c-payload, table.cards .c-resp { grid-column: 1 / -1; }
+      table.cards .c-payload, table.cards .c-resp, table.cards .c-more { grid-column: 1 / -1; }
+      table.cards .c-more { grid-row: auto; font-size: .82rem; color: var(--muted); }
       table.cards .c-resp { font-size: .78rem; }
       table.cards tr.row-passed td:first-child { box-shadow: none; }
       table.cards tr.row-passed { box-shadow: inset 3px 0 0 var(--through); }
@@ -342,7 +347,7 @@ HTML_PAGE = r"""<!doctype html>
           </div>
           <label class="check consent">
             <input type="checkbox" id="test-confirm" data-consent>
-            <span><b>I'm authorised to send <span id="test-count">every attack payload</span> to this site.</b><small>One normal request goes first; if it is already blocked, nothing else is sent. <span data-ask-again>Asked again before each run.</span></small></span>
+            <span><b>I'm authorised to send <span id="test-count">every attack payload</span><span id="test-evasion-count" hidden></span> to this site.</b><small>One normal request goes first; if it is already blocked, nothing else is sent. <span data-ask-again>Asked again before each run.</span></small></span>
           </label>
           <div class="field">
             <span class="label" id="cats-label">Categories (none picked runs all)</span>
@@ -356,6 +361,22 @@ HTML_PAGE = r"""<!doctype html>
               <label class="cat"><input type="checkbox" value="json"><span>JSON body</span></label>
               <label class="cat"><input type="checkbox" value="cookie"><span>Cookie</span></label>
               <label class="cat"><input type="checkbox" value="header"><span>Referer header</span></label>
+            </div>
+          </div>
+          <div class="field evasion">
+            <label class="check">
+              <input type="checkbox" id="test-evasion" aria-controls="test-evasion-options" aria-expanded="false">
+              <span><b>Evasion: also test encoded and reshaped versions of blocked payloads</b><small>Runs after the signature test, only on payloads the WAF confirmed blocking, and reports whether it still holds them.</small></span>
+            </label>
+            <div id="test-evasion-options" hidden>
+              <div class="field">
+                <span class="label" id="techniques-label">Techniques (none picked uses all)</span>
+                <div class="cats" id="test-techniques" role="group" aria-labelledby="techniques-label"><span class="none">Loading techniques…</span></div>
+              </div>
+              <div class="options">
+                <div class="field"><label for="test-evasion-controls">Blocked payloads to reshape</label><select id="test-evasion-controls"><option value="first">One per category and placement</option><option value="all">Every blocked payload</option></select></div>
+                <div class="field w-num"><label for="test-evasion-max">Request limit</label><input id="test-evasion-max" type="number" min="1" max="2000" value="300" title="If Evasion would need more requests than this, it sends none"></div>
+              </div>
             </div>
           </div>
           <details class="more">
@@ -448,7 +469,7 @@ HTML_PAGE = r"""<!doctype html>
     // The headline with the save buttons beside it, so they're reachable without scrolling past the table.
     const head = (headline, sub) => '<div class="result-head"><div><p class="headline">' + headline + "</p>" + (sub || "") + "</div><!--save--></div>";
     const catLabel = (name) => {
-      const words = String(name || "").split("_").map((w) => ({ SQL: "SQL", XSS: "XSS", LDAP: "LDAP", HTTP: "HTTP", XPATH: "XPath", LOG4SHELL: "Log4Shell" }[w.toUpperCase()] || w.toLowerCase()));
+      const words = String(name || "").split("_").map((w) => ({ SQL: "SQL", XSS: "XSS", LDAP: "LDAP", HTTP: "HTTP", HTML: "HTML", XPATH: "XPath", LOG4SHELL: "Log4Shell" }[w.toUpperCase()] || w.toLowerCase()));
       return cap(words.join(" ")).replace(/\b(n)on browser/i, "$1on-browser").replace(/\b(s)erver side/i, "$1erver-side");
     };
 
@@ -722,7 +743,7 @@ HTML_PAGE = r"""<!doctype html>
             '</td><td class="c-cat" title="' + esc(r.cwe) + '">' + esc(catLabel(r.category)) +
             (r.cve ? String(r.cve).split(", ").map((c) => '<span class="cve">' + esc(c) + "</span>").join("") : "") +
             '</td><td class="mono c-payload">' + esc(shown(r.payload_raw || r.payload_display)) +
-            (testPlaced ? '</td><td class="c-cat">' + esc(placeName(r.placement)) : "") +
+            (testPlaced ? '</td><td class="c-cat c-more">' + esc(placeName(r.placement)) : "") +
             '</td><td class="muted c-resp">' + esc(code) + (why ? (code ? "<br>" : "") + esc(why) : "") + "</td></tr>";
         }).join("") + "</tbody></table></div>";
     }
@@ -783,7 +804,54 @@ HTML_PAGE = r"""<!doctype html>
           "<span>Coverage <b>" + esc(cov ? String(cov).toLowerCase() : "not measured") + "</b>" +
             (cov && s.usable < s.planned ? " (based on " + esc(s.usable) + " of " + esc(s.planned) + " payloads)" : "") + "</span></div></div>" +
         placeTable +
-        '<div><div class="filters" role="group" aria-label="Filter results">' + filters + '</div><div id="test-table">' + testTable("all") + "</div></div>";
+        '<div><div class="filters" role="group" aria-label="Filter results">' + filters + '</div><div id="test-table">' + testTable("all") + "</div></div>" +
+        renderEvasion(data);
+    }
+
+    // ---- Evasion (signatures --evasion): the second phase, shown under the signature results ----
+    function renderEvasion(data) {
+      const ev = data.evasion, view = data.evasion_view || {};
+      if (!ev) return "";
+      const title = '<h2 style="margin:0 0 4px">Evasion</h2><p class="sub" style="margin-bottom:12px">Encoded and reshaped versions of payloads the WAF confirmed blocking. Held: still blocked. Got through: the WAF let the reshaped version pass.</p>';
+      if (ev.not_run) return '<div>' + title + '<p class="note">Not run: ' + esc(ev.not_run) + "</p></div>";
+      const s = ev.summary || {};
+      const cls = { through: "k-through", defense: "k-defense" }[view.kind] || "is-unknown";
+      const other = (s.errors || 0) + (s.rate_limited || 0);
+      const sent = s.variants_sent || 0;
+      const pct = (n) => (sent ? (n / sent) * 100 : 0);
+      const notes = (view.resilience ? '<p class="sub">' + esc(view.resilience) + (s.judged ? "" : "; too few variants to judge") + ".</p>" : "") +
+        (s.reached_app ? '<p class="note">' + esc(plural(s.reached_app, "variant")) + " reached the app and caused an error in the response.</p>" : "") +
+        (ev.stopped ? '<p class="note">' + esc(ev.stopped) + "</p>" : "");
+      const WORD = { held: ["blocked", "Held"], got_through: ["passed", "Got through"] };
+      const shown = (p) => String(p ?? "").replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
+      const RANK = { got_through: 0, held: 2 };
+      const rows = (ev.rows || []).map((r, i) => [r, i]).sort((a, b) => ((RANK[a[0].result] ?? 1) - (RANK[b[0].result] ?? 1)) || a[1] - b[1]);
+      const table = rows.length ? '<div class="table-wrap"><table class="cards"><thead><tr><th>Result</th><th>Category</th><th>Technique</th><th>Sent in</th><th>Sent as</th><th>Response</th></tr></thead><tbody>' +
+        rows.map(([r, i]) => {
+          const [tag, text] = WORD[r.result] || STATUS[r.status] || ["error", r.status || "Error"];
+          const code = r.http_code ? "HTTP " + r.http_code : "";
+          const why = r.result == null && r.reason && r.reason !== code ? r.reason : "";
+          return '<tr class="row-' + tag + '"><td class="c-result"><span class="tag ' + tag + '">' + text + "</span>" +
+            (r.reached_app ? ' <span style="color:var(--through)">reached the app</span>' : "") +
+            '</td><td class="c-cat">' + esc(catLabel(r.category)) + '<br><span class="muted">' + esc(r.id) + "</span>" +
+            '</td><td class="c-cat c-more">' + esc(catLabel(r.technique)) + ' <span class="muted">' + esc(r.variant_id) + "</span>" +
+            '</td><td class="c-cat c-more">' + esc((view.sent_in || [])[i] || placeName(r.placement)) +
+            '</td><td class="mono c-payload">' + esc(shown(r.wire_value)) +
+            '</td><td class="muted c-resp">' + esc(code) + (why ? (code ? "<br>" : "") + esc(why) : "") + "</td></tr>";
+        }).join("") + "</tbody></table></div>" : '<p class="none">No variant was sent.</p>';
+      const facts = [["Controls", plural(s.controls || 0, "blocked payload")],
+                     ["Variants", sent + " sent of " + (s.variants_planned || 0)],
+                     ["Requests", String(ev.sent_requests || 0)]];
+      if ((ev.techniques || []).length) facts.push(["Techniques", ev.techniques.map((t) => catLabel(t.name)).join(", ")]);
+      if ((ev.skipped_variants || []).length) facts.push(["Skipped", plural(ev.skipped_variants.length, "variant") + " (the JSON report lists why)"]);
+      return '<div>' + title + '<p class="headline"><span class="' + cls + '">' + esc(view.headline || "") + "</span></p>" + notes +
+        '<div style="margin-top:12px"><div class="split" role="img" aria-label="' + esc(s.held) + " held, " + esc(s.got_through) + " got through, " + esc(other) + ' no answer">' +
+          '<i style="width:' + pct(s.held || 0) + '%;background:var(--defense)"></i><i style="width:' + pct(s.got_through || 0) + '%;background:var(--through)"></i><i style="width:' + pct(other) + '%;background:var(--idle)"></i></div>' +
+          '<div class="legend"><span><i class="swatch" style="background:var(--defense)"></i>Held <b>' + esc(s.held || 0) + "</b></span>" +
+          '<span><i class="swatch" style="background:var(--through)"></i>Got through <b>' + esc(s.got_through || 0) + "</b></span>" +
+          '<span><i class="swatch" style="background:var(--idle)"></i>No answer or rate limited <b>' + esc(other) + "</b></span></div></div>" +
+        '<div style="margin-top:16px">' + table + "</div>" +
+        '<dl class="facts mono" style="margin-top:16px">' + facts.map(([k, v]) => "<dt>" + k + "</dt><dd>" + esc(v) + "</dd>").join("") + "</dl></div>";
     }
 
     qs("#test-result").addEventListener("click", (e) => {
@@ -801,7 +869,16 @@ HTML_PAGE = r"""<!doctype html>
       qs("#test-count").textContent = catalog.length
         ? plural(pool.reduce((n, c) => n + c.payloads * (c.movable ? places : 1), 0), places > 1 ? "attack request" : "attack payload")
         : "every attack payload";
+      const evOn = qs("#test-evasion").checked;
+      qs("#test-evasion-count").hidden = !evOn;
+      qs("#test-evasion-count").textContent = evOn ? ", and up to " + plural(num("#test-evasion-max", 300), "more request") + " for Evasion," : "";
     }
+    qs("#test-evasion").addEventListener("change", (e) => {
+      qs("#test-evasion-options").hidden = !e.target.checked;
+      e.target.setAttribute("aria-expanded", e.target.checked);
+      updateTestCount();
+    });
+    qs("#test-evasion-max").addEventListener("input", updateTestCount);
     const testPlaces = () => qsa("#test-places input:checked").map((i) => i.value);
     qs("#test-places").addEventListener("change", updateTestCount);
     fetch("/api/categories").then((r) => r.json()).then((data) => {
@@ -809,6 +886,10 @@ HTML_PAGE = r"""<!doctype html>
       qs("#test-cats").innerHTML = catalog.map((c) =>
         '<label class="cat" title="' + esc(c.description) + '"><input type="checkbox" value="' + esc(c.name) + '"><span>' + esc(catLabel(c.name)) + "<em>" + esc(c.payloads) + "</em></span></label>").join("")
         || '<span class="none">No attack plugins found.</span>';
+      const techniques = data.techniques || [];
+      qs("#test-techniques").innerHTML = techniques.map((t) =>
+        '<label class="cat" title="' + esc(t.description) + '"><input type="checkbox" value="' + esc(t.id) + '"><span>' + esc(catLabel(t.name)) + "<em>" + esc(t.variants) + "</em></span></label>").join("")
+        || '<span class="none">No technique plugins found, so Evasion has nothing to send. Run wafmap plugins update.</span>';
       updateTestCount();
     }).catch(() => { qs("#test-cats").innerHTML = '<span class="none">Could not load categories. All will run.</span>'; });
     qs("#test-cats").addEventListener("change", updateTestCount);
@@ -825,11 +906,20 @@ HTML_PAGE = r"""<!doctype html>
         url, user_agent: qs("#test-ua").value.trim(), timeout: num("#test-timeout", 5), delay: num("#test-delay", 0),
         only: qsa("#test-cats input:checked").map((i) => i.value).join(","), sort_by: "status",
         placements: testPlaces().length ? testPlaces() : ["query"],
+        ...(qs("#test-evasion").checked ? {
+          evasion: true, evasion_controls: qs("#test-evasion-controls").value,
+          max_evasion_requests: num("#test-evasion-max", 300),
+          techniques: qsa("#test-techniques input:checked").map((i) => i.value).join(","),
+        } : {}),
         ...reqOpts("test"), confirmed: true,
       };
-    }, renderTest, { command: "test", progress: (run) => run.waiting
-      ? "Rate limited: waiting " + Math.round(run.waiting) + " s, as the site asked. Sent " + run.done + " of " + plural(run.total, "attack request") + " so far."
-      : "Sent " + run.done + " of " + plural(run.total, "attack request") + "…" });
+    }, renderTest, { command: "test", progress: (run) => {
+      const what = run.phase === "evasion" ? "Evasion: sent " : "Sent ";
+      const unit = run.phase === "evasion" ? "request" : "attack request";
+      return run.waiting
+        ? "Rate limited: waiting " + Math.round(run.waiting) + " s, as the site asked. " + what + run.done + " of " + plural(run.total, unit) + " so far."
+        : what + run.done + " of " + plural(run.total, unit) + "…";
+    } });
 
     // ---- Rate limits ----
     function updateRateTotal() {
@@ -1119,6 +1209,45 @@ def _select_plugins(payload: Dict[str, Any]) -> Tuple[List[dict], int]:
     return selected, sum(len(p.get("payloads") or []) for p in selected)
 
 
+def _select_techniques(payload: Dict[str, Any]) -> List[dict]:
+    """The technique plugins an Evasion run uses (1.4.0): all loaded ones, or those `techniques` names
+    (comma-separated ids, names or families, as signatures --techniques)."""
+    from . import plugins as plugin_loader
+
+    plugin_loader.evasion_warnings.clear()
+    loaded = plugin_loader.load_evasion_plugins() or []
+    for warning in plugin_loader.evasion_warnings:
+        log_problem("warning", warning, once=True)
+    spec = payload.get("techniques")
+    if isinstance(spec, list):
+        spec = ",".join(str(word) for word in spec)
+    chosen, unknown = evasion.select_techniques(loaded, str(spec or ""))
+    if unknown:
+        raise UnknownCategory(f"Unknown techniques: {', '.join(unknown)}. "
+                              f"Choose from: {', '.join(evasion.technique_choices(loaded))}.")
+    return chosen
+
+
+def evasion_settings(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The Evasion options of a signature run, checked; None when Evasion is off."""
+    on = payload.get("evasion")
+    if on in (None, False):
+        return None
+    if on is not True:
+        raise BadInput("evasion must be true or false.")
+    controls = payload.get("evasion_controls") or "first"
+    if controls not in evasion.CONTROL_MODES:
+        raise BadInput(f"Evasion controls must be one of: {', '.join(evasion.CONTROL_MODES)}.")
+    most = _int_field(payload, "max_evasion_requests", evasion.DEFAULT_MAX_REQUESTS, 1, evasion.MAX_REQUESTS,
+                      f"The Evasion request limit must be between 1 and {evasion.MAX_REQUESTS}.")
+    spec = payload.get("techniques")
+    if spec is not None and not isinstance(spec, str) and not (
+            isinstance(spec, list) and all(isinstance(word, str) for word in spec)):
+        raise BadInput("Techniques must be text such as \"encoding, sql-inline-comments\".")
+    return {"controls": controls, "max_requests": most,
+            "techniques": (",".join(spec) if isinstance(spec, list) else spec) or "all"}
+
+
 def check_request(command: str, payload: Dict[str, Any]) -> int:
     """Raise BadInput (or UnknownCategory) if the request can't run. Returns how many requests it plans."""
     if not str(payload.get("url", "")).strip():
@@ -1147,6 +1276,9 @@ def check_request(command: str, payload: Dict[str, Any]) -> int:
             raise BadInput(str(exc)) from None
         selected = _select_plugins(payload)[0]
         placements = sigtest.parse_placements(places or ["query"])
+        if evasion_settings(payload):
+            _select_techniques(payload)  # unknown techniques are refused before anything is sent
+        # The signature phase's count: the evasion phase reports its own total when it starts.
         return sigtest.count_requests(selected, placements)
     if command == "rate-limit":
         window = _int_field(payload, "window", 5, 1, MAX_RUNTIME_SECONDS,
@@ -1164,7 +1296,7 @@ def _plugin_index_sequence():
 
 
 def run_signature_test(payload: Dict[str, Any], on_progress=None, should_stop=None, on_wait=None,
-                       on_planned=None) -> Dict[str, Any]:
+                       on_planned=None, on_phase=None) -> Dict[str, Any]:
     url = normalize_url(str(payload.get("url", "")).strip())
     timeout = int(payload.get("timeout") or DEFAULT_TIMEOUT)
     user_agent = resolve_user_agent(payload.get("user_agent"))
@@ -1173,6 +1305,8 @@ def run_signature_test(payload: Dict[str, Any], on_progress=None, should_stop=No
         sort_by = "category"
 
     selected, _ = _select_plugins(payload)
+    settings = evasion_settings(payload)
+    techniques = _select_techniques(payload) if settings else []
     session = requests.Session()
     session.headers.update({"User-Agent": user_agent})
     options = request_options("test", payload)
@@ -1182,7 +1316,16 @@ def run_signature_test(payload: Dict[str, Any], on_progress=None, should_stop=No
                                      on_wait=on_wait, on_planned=on_planned,
                                      placements=sigtest.parse_placements(payload.get("placements") or ["query"]))
     baseline = run["baseline"]
-    return {
+    ev = None
+    if settings:
+        # The second phase, in the same job: encoded and reshaped versions of what was confirmed blocked.
+        if on_phase:
+            on_phase("evasion")
+        ev = evasion.run_evasion(url, run, selected, techniques, session, timeout=timeout,
+                                 controls=settings["controls"], max_requests=settings["max_requests"],
+                                 delay=float(payload.get("delay") or 0), on_progress=on_progress,
+                                 should_stop=should_stop, on_wait=on_wait, on_planned=on_planned)
+    result = {
         "command": "test",
         "target": url,
         "summary": sigtest.summarize(run["rows"], run["planned"]),
@@ -1200,6 +1343,20 @@ def run_signature_test(payload: Dict[str, Any], on_progress=None, should_stop=No
         "timestamp": now_timestamp(),
         **options.describe(),
     }
+    if ev is not None:
+        # Only when Evasion was ticked: without it the result is exactly what it was before 1.4.0.
+        result["evasion"] = evasion.export(ev, settings)
+        result["evasion_view"] = evasion_view(result["evasion"])
+    return result
+
+
+def evasion_view(ev: Dict[str, Any]) -> Dict[str, Any]:
+    """What the page shows for the Evasion section, worded as the terminal and HTML report word it.
+    Not part of exports (export_shape drops it)."""
+    summary = ev.get("summary") or {}
+    text, kind = evasion.headline(summary)
+    return {"headline": text, "kind": kind, "resilience": evasion.resilience_text(summary),
+            "sent_in": [evasion.sent_as(row) for row in ev.get("rows") or []]}
 
 
 def run_rate_limit(payload: Dict[str, Any], on_progress=None, should_stop=None) -> Dict[str, Any]:
@@ -1233,6 +1390,7 @@ def export_shape(data: Dict[str, Any]) -> Dict[str, Any]:
     """The web UI's result in the same shape as the CLI's --json export."""
     if data.get("command") != "test":
         return data
+    data = {k: v for k, v in data.items() if k != "evasion_view"}
     rows = [[r.get("category"), r.get("cwe"), r.get("id"), r.get("payload_raw", r.get("payload_display")),
              r.get("status"), r.get("http_code"), r.get("reason"), r.get("placement", "query"), r.get("cve", ""),
              r.get("basis"), r.get("plugin_id"), r.get("plugin_version"), r.get("plugin_source")]
@@ -1266,6 +1424,7 @@ class Job:
         self.done = 0
         self.detail = ""
         self.waiting = 0.0  # Seconds of a rate-limit wait in progress, 0 when not waiting.
+        self.phase = "signatures" if command == "test" else command  # then "evasion", when ticked
         self.state = "running"  # running, done, stopped or failed
         self.result: Optional[Dict[str, Any]] = None
         self.error: Optional[str] = None
@@ -1280,7 +1439,8 @@ class Job:
 
     def view(self) -> Dict[str, Any]:
         out = {"id": self.id, "command": self.command, "state": self.state, "done": self.done,
-               "total": self.total, "detail": self.detail, "waiting": self.waiting, "error": self.error}
+               "total": self.total, "detail": self.detail, "waiting": self.waiting, "error": self.error,
+               "phase": self.phase}
         if self.state != "running":
             out["result"] = self.result
         return out
@@ -1341,6 +1501,11 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
                 if job is not None:
                     kwargs["on_wait"] = lambda seconds: setattr(job, "waiting", seconds)
                     kwargs["on_planned"] = lambda planned: setattr(job, "total", planned)
+
+                    def phase(name: str) -> None:
+                        job.phase, job.done, job.total, job.detail, job.waiting = name, 0, 0, "", 0.0
+                    if payload.get("evasion") is True:
+                        kwargs["on_phase"] = phase
                 result = run_signature_test(payload, **kwargs)
                 error = result.get("error")
             else:
@@ -1430,7 +1595,17 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
             for plugin in load_attack_plugins()
             if plugin and plugin.get("name")
         ]
-        return jsonify({"categories": sorted(cats, key=lambda c: c["name"])})
+        from .plugins import load_evasion_plugins
+
+        techniques = [
+            {"id": sigtest.plugin_id(t), "name": t.get("name", ""), "family": t.get("family", ""),
+             "description": " ".join(str(t.get("description") or "").split()),
+             "variants": len(t.get("variants") or []), "source": t.get("_source", "")}
+            for t in load_evasion_plugins() or []
+        ]
+        return jsonify({"categories": sorted(cats, key=lambda c: c["name"]),
+                        "techniques": sorted(techniques, key=lambda t: (t["family"], t["name"])),
+                        "evasion_max_requests": evasion.DEFAULT_MAX_REQUESTS})
 
     @app.post("/api/discover")
     def discover_api() -> Response:
