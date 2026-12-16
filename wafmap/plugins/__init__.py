@@ -33,6 +33,8 @@ loaded_index_sequence: Optional[int] = None
 load_warnings: List[str] = []
 # The same, for the last load_detection_plugins() call.
 detection_warnings: List[str] = []
+# The same, for the last load_evasion_plugins() call (technique plugins, 1.4.0).
+evasion_warnings: List[str] = []
 
 
 def extra_plugin_dirs():
@@ -159,11 +161,13 @@ def _with_downloads(kind: str, bundled_dir: str, warnings: List[str]) -> list:
     """Bundled plugins of one kind, then downloaded ones (official, community).
 
     An official download replaces the bundled plugin of the same name only when its version is
-    higher; a community download never replaces a bundled or official one. Downloads of the
-    other kind are ignored here (both kinds share the download folders).
+    higher; a community download never replaces a bundled or official one. Downloads of another
+    kind are ignored here (attack and vendor plugins share the download folders; technique plugins
+    have their own, `techniques/`).
     """
     global loaded_index_sequence
-    plugins = _tagged(load_plugins(bundled_dir, warnings), BUNDLED)
+    plugins = [p for p in _tagged(load_plugins(bundled_dir, warnings), BUNDLED)
+               if plugin_schema.plugin_kind(p) != "technique" or kind == "technique"]
     if kind == "attack":
         loaded_index_sequence = None
     if not include_downloads:
@@ -171,7 +175,7 @@ def _with_downloads(kind: str, bundled_dir: str, warnings: List[str]) -> list:
     from wafmap import updates
 
     for source in (OFFICIAL, COMMUNITY):
-        folder = updates.plugins_dir(source)
+        folder = updates.techniques_dir(source) if kind == "technique" else updates.plugins_dir(source)
         if not folder.is_dir():
             continue
         by_name = {_name(p): i for i, p in enumerate(plugins)}
@@ -201,15 +205,62 @@ def _with_downloads(kind: str, bundled_dir: str, warnings: List[str]) -> list:
     return plugins
 
 
+def _not_technique(plugins: list, warnings: List[str]) -> list:
+    """Attack plugins only: technique plugins (variants, no payloads) are left to
+    load_evasion_plugins() without a word, so a --plugins folder may hold both kinds; a plugin
+    with both payloads and variants is skipped."""
+    kept = []
+    for plugin in plugins:
+        kind = plugin_schema.plugin_kind(plugin)
+        if kind == "technique":
+            continue
+        if kind == "attack" and "variants" in plugin:
+            warnings.append(f"Skipping plugin '{str(plugin.get('name'))[:64]}': it has both payloads and variants "
+                            "(a plugin is an attack plugin or a technique plugin, not both).")
+            continue
+        kept.append(plugin)
+    return kept
+
+
 def load_attack_plugins():
     """Bundled plugins, then downloaded ones (official, community), then local folders.
 
-    Local folders load as in 1.1: a clash with another plugin only warns.
+    Local folders load as in 1.1: a clash with another plugin only warns. Technique plugins in a
+    local folder are skipped here (load_evasion_plugins() takes them).
     """
     warnings: List[str] = []
     plugins = _with_downloads("attack", os.path.join(os.path.dirname(__file__), "attacks"), warnings)
     for folder in extra_plugin_dirs():
         plugins += _tagged(load_plugins(folder, warnings), LOCAL)
+    plugins = _not_technique(plugins, warnings)
     warnings += plugin_schema.duplicate_warnings(plugins)
     load_warnings[:] = warnings
     return plugins
+
+
+def load_evasion_plugins():
+    """Technique plugins (1.4.0, signatures --evasion): bundled (wafmap/plugins/evasion), then
+    downloaded ones (techniques/official, techniques/community), then local folders.
+
+    Precedence is the attack plugins' (an official download replaces a bundled technique only with
+    a higher version; community never replaces). A variant that fails the plugin standard is
+    skipped; a plugin without a usable variant is skipped. Files in local folders that aren't
+    technique plugins are left to the other loaders, which report their problems.
+    """
+    warnings: List[str] = []
+    plugins = _with_downloads("technique", os.path.join(os.path.dirname(__file__), "evasion"), warnings)
+    for folder in extra_plugin_dirs():
+        local = [p for p in load_plugins(folder, []) if plugin_schema.plugin_kind(p) == "technique"]
+        plugins += _tagged(local, LOCAL)
+    usable = []
+    for plugin in plugins:
+        name = str(plugin.get("name"))[:64]
+        cleaned, notes = plugin_schema.usable_technique(plugin)
+        if cleaned is None:
+            warnings.append(f"Skipping technique plugin '{name}': {'; '.join(notes)}.")
+            continue
+        warnings.extend(f"Technique plugin '{name}': {note}." for note in notes)
+        usable.append(cleaned)
+    warnings += plugin_schema.duplicate_warnings(usable)
+    evasion_warnings[:] = warnings
+    return usable

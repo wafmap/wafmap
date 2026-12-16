@@ -94,6 +94,12 @@ def plugins_dir(source: str) -> Path:
     return data_dir() / "plugins" / source
 
 
+def techniques_dir(source: str) -> Path:
+    """Downloaded technique plugins (1.4.0): their own folder, so older wafmap versions, which
+    swap only plugins/, never see or remove them."""
+    return data_dir() / "techniques" / source
+
+
 def read_state() -> dict:
     """What the last update recorded: sequence, updated_at, community, counts. {} when never updated."""
     try:
@@ -452,11 +458,12 @@ def _swap(root: Path, staging: Path) -> None:
 
 
 def reset() -> bool:
-    """Remove every downloaded plugin and the update state. True when there was something to remove.
+    """Remove every downloaded plugin (technique plugins too) and the update state. True when there
+    was something to remove.
     The record of the newest index installed (seen.json) stays, so an older one can't be replayed."""
     root = data_dir()
     found = False
-    for path in (root / "plugins", root / STATE_NAME):
+    for path in (root / "plugins", root / "techniques", root / STATE_NAME):
         if path.is_dir():
             shutil.rmtree(path)
             found = True

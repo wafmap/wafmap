@@ -1310,14 +1310,14 @@ def plugins_update(check_only: bool, community: Optional[bool], from_dir: Option
         ui.note("Nothing was installed (--check).")
 
 
-@plugins_group.command("list", short_help="List the attack and vendor plugins wafmap would load, and where each comes from.")
+@plugins_group.command("list", short_help="List the attack, vendor and technique plugins wafmap would load, and where each comes from.")
 @click.option("--source", "plugin_source", default="all", show_default=True,
               type=click.Choice(["all", "bundled"], case_sensitive=False),
               help="all, or bundled to ignore downloaded plugins (as signatures --source bundled does).")
 @click.option("--plugins", "plugin_dirs", metavar="DIR", multiple=True,
               type=click.Path(exists=True, file_okay=False, dir_okay=True), help="Also list plugins in this folder.")
 def plugins_list(plugin_source: str, plugin_dirs: tuple) -> None:
-    """List every attack and vendor plugin wafmap would load, with its version and source."""
+    """List every attack, vendor and technique plugin wafmap would load, with its version and source."""
     from wafmap import plugins as plugin_loader, updates
 
     plugin_loader.extra_dirs = list(plugin_dirs)
@@ -1335,6 +1335,13 @@ def plugins_list(plugin_source: str, plugin_dirs: tuple) -> None:
     ui.table(["Vendor", "Version", "Source", "Type"],
              [(str(p.get("name", "")), str(p.get("version") or "-"), str(p.get(plugin_loader.SOURCE_KEY, "bundled")),
                str(p.get("type") or "other")) for p in vendors])
+    techniques = plugin_loader.load_evasion_plugins()
+    for warning in plugin_loader.evasion_warnings:
+        ui.warning(warning)
+    if techniques:
+        ui.table(["Technique", "Version", "Source", "Family", "Variants"],
+                 [(str(p.get("name", "")), str(p.get("version") or "-"), str(p.get(plugin_loader.SOURCE_KEY, "local")),
+                   str(p.get("family")), str(len(p.get("variants") or []))) for p in techniques])
     last = updates.last_update()
     ui.note(f"Downloaded plugins: {updates.data_dir() / 'plugins'} "
             f"(last updated: {last:%Y-%m-%d})" if last else "No plugins downloaded yet: run `wafmap plugins update`.")

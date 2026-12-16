@@ -110,11 +110,14 @@ def finding(level: str, where: str, message: str) -> Dict[str, str]:
 
 
 def plugin_kind(plugin: Any) -> str:
-    """'attack' (has payloads), 'detection' (has vendor signals) or 'unknown'."""
+    """'attack' (has payloads), 'technique' (has variants and no payloads, 1.4.0), 'detection'
+    (has vendor signals) or 'unknown'."""
     if not isinstance(plugin, dict):
         return "unknown"
     if "payloads" in plugin:
         return "attack"
+    if "variants" in plugin:
+        return "technique"
     if any(key in plugin for key in ("patterns", "cname", "cookies", "block_page", "type", "ip_ranges")):
         return "detection"
     return "unknown"
@@ -619,6 +622,112 @@ def _check_detection(plugin: dict, out: List[dict]) -> None:
                     _check_header_pattern(pattern, f"block_page.headers[{index}]", out)
 
 
+# ---- Technique plugins (1.4.0): how blocked payloads are reshaped for signatures --evasion ----
+
+MAX_VARIANTS = 50
+MAX_APPLIES = 100  # categories or tags in applies_to
+
+
+def _applies_to_problem(value: Any) -> Optional[str]:
+    if value == "any":
+        return None
+    if not isinstance(value, dict) or not value:
+        return "must be any, or a mapping with categories, tags and/or sent_in lists"
+    from wafmap.evasion_transforms import SENT_IN
+
+    unknown = sorted(str(k) for k in value if k not in ("categories", "tags", "sent_in"))
+    if unknown:
+        return f"has no field {unknown[0][:40]!r} (only categories, tags, sent_in)"
+    for key in ("categories", "tags", "sent_in"):
+        if key not in value:
+            continue
+        items = value[key]
+        if not isinstance(items, list) or not items or len(items) > MAX_APPLIES:
+            return f"{key} must be a list of 1-{MAX_APPLIES} entries"
+        if key == "categories" and not all(_is_text(i) and name_key(i) for i in items):
+            return "categories must be attack plugin names, e.g. SQL_Injection"
+        if key == "tags" and not all(isinstance(i, str) and TAG_RE.fullmatch(i) for i in items):
+            return "tags must be short lowercase words (letters, digits, hyphens)"
+        if key == "sent_in" and not all(i in SENT_IN for i in items):
+            return "sent_in entries must be among " + ", ".join(SENT_IN)
+    if "categories" not in value and "tags" not in value and "sent_in" not in value:
+        return "must name categories, tags or sent_in"
+    return None
+
+
+def technique_findings(plugin: dict) -> Tuple[List[dict], Dict[int, dict], List[dict]]:
+    """(errors that skip the whole plugin, {variant index: the error that skips that variant},
+    warnings) for a technique plugin."""
+    from wafmap.evasion_transforms import FAMILIES, pipeline_problem
+
+    errors: List[dict] = []
+    bad: Dict[int, dict] = {}
+    warnings: List[dict] = []
+    if plugin.get("family") not in FAMILIES:
+        errors.append(finding(ERROR, "family", "must be " + ", ".join(FAMILIES)))
+    if "applies_to" not in plugin:
+        errors.append(finding(ERROR, "applies_to", "is required: any, or categories, tags and/or sent_in lists"))
+    else:
+        problem = _applies_to_problem(plugin["applies_to"])
+        if problem:
+            errors.append(finding(ERROR, "applies_to", problem))
+    if "description" in plugin and not isinstance(plugin["description"], str):
+        warnings.append(finding(WARNING, "description", "should be text"))
+    variants = plugin.get("variants")
+    if not isinstance(variants, list) or not variants:
+        errors.append(finding(ERROR, "variants", "must be a non-empty list; without it the plugin is skipped"))
+        return errors, bad, warnings
+    if len(variants) > MAX_VARIANTS:
+        errors.append(finding(ERROR, "variants", f"at most {MAX_VARIANTS} variants per plugin"))
+        return errors, bad, warnings
+    seen = set()
+    for index, variant in enumerate(variants):
+        where = f"variants[{index}]"
+        if not isinstance(variant, dict):
+            bad[index] = finding(ERROR, where, "must be a mapping with id and transforms; it is skipped")
+            continue
+        vid = variant.get("id")
+        if not isinstance(vid, str) or not ID_RE.fullmatch(vid.replace("_", "-")):
+            bad[index] = finding(ERROR, f"{where}.id", "is required: 2-64 lowercase letters, digits, hyphens or "
+                                                       "underscores; a variant without one is skipped")
+            continue
+        where = f"variants[{vid}]"
+        if vid in seen:
+            bad[index] = finding(ERROR, f"{where}.id", "is used by another variant in this plugin; it is skipped")
+            continue
+        seen.add(vid)
+        problem = pipeline_problem(variant.get("transforms"))
+        if problem:
+            bad[index] = finding(ERROR, f"{where}.transforms", f"{problem}; the variant is skipped")
+        if "description" in variant and not isinstance(variant["description"], str):
+            warnings.append(finding(WARNING, f"{where}.description", "should be text"))
+    return errors, bad, warnings
+
+
+def _check_technique(plugin: dict, out: List[dict]) -> None:
+    errors, bad, warnings = technique_findings(plugin)
+    out.extend(errors)
+    out.extend(bad[i] for i in sorted(bad))
+    out.extend(warnings)
+    variants = plugin.get("variants")
+    if not errors and isinstance(variants, list) and variants and len(bad) == len(variants):
+        out.append(finding(ERROR, "variants", "no usable variant: the plugin is skipped"))
+
+
+def usable_technique(plugin: dict) -> Tuple[Optional[dict], List[str]]:
+    """The technique plugin with only its usable variants, or None, plus a sentence per thing dropped.
+    What the loader uses: a broken variant is skipped, a plugin without a usable one is skipped."""
+    errors, bad, _ = technique_findings(plugin)
+    if errors:
+        first = errors[0]
+        return None, [f"{first['field']} {first['message']}".strip()]
+    notes = [f"{bad[i]['field']} {bad[i]['message']}" for i in sorted(bad)]
+    kept = [v for i, v in enumerate(plugin["variants"]) if i not in bad]
+    if not kept:
+        return None, notes + ["no usable variant"]
+    return {**plugin, "variants": kept}, notes
+
+
 def check_plugin(plugin: Any, strict: bool = False) -> List[Dict[str, str]]:
     """Every problem with one loaded plugin, errors first."""
     out: List[dict] = []
@@ -632,11 +741,16 @@ def check_plugin(plugin: Any, strict: bool = False) -> List[Dict[str, str]]:
     kind = plugin_kind(plugin)
     if kind == "attack":
         _check_attack(plugin, out)
+        if "variants" in plugin:
+            out.append(finding(ERROR, "variants", "a plugin has payloads (an attack plugin) or variants (a "
+                                                  "technique plugin), not both; it is skipped"))
+    elif kind == "technique":
+        _check_technique(plugin, out)
     elif kind == "detection":
         _check_detection(plugin, out)
     else:
-        out.append(finding(ERROR, "", "neither an attack plugin (payloads) nor a detection plugin (patterns, "
-                                      "cookies, cname or block_page)"))
+        out.append(finding(ERROR, "", "neither an attack plugin (payloads), a technique plugin (variants) nor a "
+                                      "detection plugin (patterns, cookies, cname or block_page)"))
     for key in METADATA_FIELDS:
         if key in plugin:
             problem = _metadata_problem(key, plugin[key])
