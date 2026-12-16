@@ -68,7 +68,7 @@ def test_json_export_has_the_evasion_object(run_cli, tmp_path):
     assert run("--evasion", "--techniques", "encoding", "--evasion-controls", "all", "--json", str(out)).exit_code == 0
     ev = json.loads(out.read_text(encoding="utf-8"))["evasion"]
     assert list(ev) == list(evasion.export({}, {}))
-    assert ev["settings"] == {"controls": "all", "max_requests": 300, "techniques": "encoding"}
+    assert ev["settings"] == {"controls": "all", "max_requests": evasion.DEFAULT_MAX_REQUESTS, "techniques": "encoding"}
     assert [t["name"] for t in ev["techniques"]] == ["ENCODINGS"]
     assert {r["variant_id"] for r in ev["rows"]} == {"percent_all", "double", "percent_u"}
     row = next(r for r in ev["rows"] if r["variant_id"] == "double")

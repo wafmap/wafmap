@@ -38,7 +38,7 @@ from wafmap import exact_send
 from wafmap import signature_tests as sig
 from wafmap.plugin_schema import name_key
 
-DEFAULT_MAX_REQUESTS = 300
+DEFAULT_MAX_REQUESTS = 500  # a default run against ModSecurity CRS needs about 305
 MAX_REQUESTS = 2000
 RECHECK_AFTER_HELD = 10
 MIN_JUDGED = 10  # fewer answered variants than this: no HIGH/MEDIUM/LOW

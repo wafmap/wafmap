@@ -375,7 +375,7 @@ HTML_PAGE = r"""<!doctype html>
               </div>
               <div class="options">
                 <div class="field"><label for="test-evasion-controls">Blocked payloads to reshape</label><select id="test-evasion-controls"><option value="first">One per category and placement</option><option value="all">Every blocked payload</option></select></div>
-                <div class="field w-num"><label for="test-evasion-max">Request limit</label><input id="test-evasion-max" type="number" min="1" max="2000" value="300" title="If Evasion would need more requests than this, it sends none"></div>
+                <div class="field w-num"><label for="test-evasion-max">Request limit</label><input id="test-evasion-max" type="number" min="1" max="2000" value="500" title="If Evasion would need more requests than this, it sends none"></div>
               </div>
             </div>
           </div>
@@ -871,7 +871,7 @@ HTML_PAGE = r"""<!doctype html>
         : "every attack payload";
       const evOn = qs("#test-evasion").checked;
       qs("#test-evasion-count").hidden = !evOn;
-      qs("#test-evasion-count").textContent = evOn ? ", and up to " + plural(num("#test-evasion-max", 300), "more request") + " for Evasion," : "";
+      qs("#test-evasion-count").textContent = evOn ? ", and up to " + plural(num("#test-evasion-max", 500), "more request") + " for Evasion," : "";
     }
     qs("#test-evasion").addEventListener("change", (e) => {
       qs("#test-evasion-options").hidden = !e.target.checked;
@@ -908,7 +908,7 @@ HTML_PAGE = r"""<!doctype html>
         placements: testPlaces().length ? testPlaces() : ["query"],
         ...(qs("#test-evasion").checked ? {
           evasion: true, evasion_controls: qs("#test-evasion-controls").value,
-          max_evasion_requests: num("#test-evasion-max", 300),
+          max_evasion_requests: num("#test-evasion-max", 500),
           techniques: qsa("#test-techniques input:checked").map((i) => i.value).join(","),
         } : {}),
         ...reqOpts("test"), confirmed: true,
