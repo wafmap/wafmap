@@ -174,6 +174,19 @@ def test_cookies_the_site_sets_are_kept_alongside(site):
     assert seen[0]["headers"]["Cookie"] == "session=s1; theme=dark"
 
 
+def test_a_payload_cookie_keeps_its_whitespace_next_to_the_cookie_option(site):
+    # The cookie placement sends "q=<payload>"; merging the --cookie value in must not trim the payload
+    # (an SQL comment needs its trailing space: "' OR '1'='1' -- ").
+    url, _ = site
+    session = requests.Session()
+    sent = []
+    session.send = lambda request, **kwargs: sent.append(request.headers.get("Cookie"))
+    build(cookie="session=s1").apply(session, url)
+    for value in ("' OR '1'='1' -- ", "a\t", "  b"):
+        session.send(session.prepare_request(requests.Request("GET", url + "/", headers={"Cookie": f"q={value}"})))
+    assert sent == ["session=s1; q=' OR '1'='1' -- ", "session=s1; q=a\t", "session=s1; q=  b"]
+
+
 def test_the_proxy_option_beats_proxies_from_the_environment(site, monkeypatch):
     proxy, seen = site
     for name in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):

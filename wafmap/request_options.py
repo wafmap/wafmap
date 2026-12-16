@@ -72,7 +72,9 @@ def _only_to_target(session, target: str, headers: Dict[str, str], cookies: Dict
             request.headers.update(headers)
             if cookies:
                 # Cookies the site itself set (from the session's jar) stay, unless given here.
-                jar = [p.strip() for p in request.headers.get("Cookie", "").split(";") if p.strip()]
+                # Only the space after each ";" is dropped: a value keeps its own whitespace, which
+                # matters for payloads sent in a cookie ("' OR '1'='1' -- " ends in a space).
+                jar = [p.lstrip() for p in request.headers.get("Cookie", "").split(";") if p.strip()]
                 kept = [p for p in jar if p.split("=", 1)[0].strip() not in cookies]
                 request.headers["Cookie"] = "; ".join([f"{k}={v}" for k, v in cookies.items()] + kept)
         return send(request, **kwargs)
