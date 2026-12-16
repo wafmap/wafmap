@@ -1,0 +1,176 @@
+"""
+Sending a request's exact bytes (1.4.0, for signatures --evasion).
+
+requests and urllib3 rewrite a request target before sending it: `%u0027` becomes `%25u0027`,
+`%2e` becomes `%2E` (and `.` in a path), invalid escapes are re-encoded and `..` segments are
+removed. An evasion variant sent that way would test something else. A trial before 1.4.0
+(16 December 2026) chose this: a requests transport adapter that sends through `http.client`
+(the standard library's public API).
+
+The adapter is mounted on the session *below* `session.send`, so everything wafmap wraps around
+sending still applies: `-H`/`--cookie` only to the target (request_options), the redirect scope
+(signature_tests.redirects_within) and response hooks. Only requests marked with `mark_exact()`
+take this path; every other request goes to the adapter that was mounted before.
+
+What it keeps: TLS certificate and host name checks (never turned off; a CA bundle path such as
+REQUESTS_CA_BUNDLE works), `http://` proxies (absolute-form targets, CONNECT for HTTPS, proxy
+credentials), timeouts, and requests' own exception types, so callers classify failures the same
+way. What it can't do: an `https://` proxy (TLS to the proxy itself); `can_send_exactly()` says
+so before anything is sent. Each request uses its own connection.
+"""
+import http.client
+import ssl
+import urllib.parse
+from contextlib import contextmanager
+from typing import Optional
+
+import requests
+from requests.adapters import BaseAdapter, HTTPAdapter
+from requests.utils import select_proxy
+
+try:
+    from urllib3 import HTTPResponse
+    from urllib3._collections import HTTPHeaderDict
+except ImportError:  # pragma: no cover - very old urllib3 layouts
+    from urllib3.response import HTTPResponse  # type: ignore
+    from urllib3._collections import HTTPHeaderDict  # type: ignore
+
+EXACT_ATTR = "wafmap_exact"
+
+
+def mark_exact(prepared: requests.PreparedRequest) -> requests.PreparedRequest:
+    """Send this prepared request's URL and body exactly as set (after mounting with exact_sending)."""
+    setattr(prepared, EXACT_ATTR, True)
+    return prepared
+
+
+def can_send_exactly(url: str, proxies: Optional[dict]) -> bool:
+    """False when the request would go through an https:// proxy, which this path can't use."""
+    proxy = select_proxy(url, proxies or {})
+    return not proxy or urllib.parse.urlsplit(proxy).scheme == "http"
+
+
+def _timeouts(timeout):
+    if isinstance(timeout, tuple):
+        return timeout
+    return timeout, timeout
+
+
+def _cafile(verify) -> Optional[str]:
+    if isinstance(verify, str):
+        return verify
+    try:
+        import certifi
+
+        return certifi.where()
+    except ImportError:  # pragma: no cover - requests depends on certifi
+        return None
+
+
+class ExactAdapter(BaseAdapter):
+    """Sends marked requests through http.client; hands every other request to `delegate`."""
+
+    def __init__(self, delegate: BaseAdapter):
+        super().__init__()
+        self.delegate = delegate
+        self._proxy_headers = HTTPAdapter().proxy_headers  # Proxy-Authorization from the proxy URL
+
+    def close(self):
+        self.delegate.close()
+
+    def send(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):
+        if not getattr(request, EXACT_ATTR, False):
+            return self.delegate.send(request, stream=stream, timeout=timeout, verify=verify, cert=cert,
+                                      proxies=proxies)
+        parts = urllib.parse.urlsplit(request.url)
+        https = parts.scheme == "https"
+        host, port = parts.hostname, parts.port or (443 if https else 80)
+        origin = f"{parts.scheme}://{parts.netloc}"
+        target = request.url[len(origin):] or "/"
+        connect, read = _timeouts(timeout)
+        proxy = select_proxy(request.url, proxies or {})
+        context = None
+        if https:
+            if verify is False:  # wafmap never turns certificate checks off, and this path can't either
+                raise requests.exceptions.SSLError("certificate checks can't be turned off", request=request)
+            context = ssl.create_default_context(cafile=_cafile(verify))
+            if cert:
+                context.load_cert_chain(*(cert if isinstance(cert, tuple) else (cert,)))
+        proxy_headers = {}
+        if proxy:
+            p = urllib.parse.urlsplit(proxy)
+            if p.scheme != "http":
+                raise requests.exceptions.InvalidProxyURL("exact sending works through http:// proxies only",
+                                                          request=request)
+            proxy_headers = self._proxy_headers(proxy)
+            if https:
+                conn = http.client.HTTPSConnection(p.hostname, p.port or 80, context=context, timeout=connect)
+                conn.set_tunnel(host, port, headers=proxy_headers)
+            else:
+                conn = http.client.HTTPConnection(p.hostname, p.port or 80, timeout=connect)
+                target = origin + target  # absolute form, to the proxy
+        elif https:
+            conn = http.client.HTTPSConnection(host, port, context=context, timeout=connect)
+        else:
+            conn = http.client.HTTPConnection(host, port, timeout=connect)
+        phase = "connect"
+        try:
+            conn.connect()
+            phase = "send"
+            conn.putrequest(request.method, target, skip_host=True, skip_accept_encoding=True)
+            if not any(name.lower() == "host" for name in request.headers):
+                conn.putheader("Host", parts.netloc)
+            for name, value in request.headers.items():
+                conn.putheader(name, value)
+            if proxy and not https:
+                for name, value in proxy_headers.items():
+                    conn.putheader(name, value)
+            body = request.body
+            conn.endheaders(body.encode("utf-8") if isinstance(body, str) else body)
+            conn.sock.settimeout(read)
+            phase = "read"
+            raw = conn.getresponse()
+        except ssl.SSLError as exc:
+            conn.close()
+            raise requests.exceptions.SSLError(exc, request=request) from exc
+        except TimeoutError as exc:  # socket.timeout is TimeoutError since Python 3.10
+            conn.close()
+            if phase == "connect":
+                raise requests.exceptions.ConnectTimeout(exc, request=request) from exc
+            raise requests.exceptions.ReadTimeout(exc, request=request) from exc
+        except OSError as exc:
+            conn.close()
+            if proxy and phase == "connect":
+                raise requests.exceptions.ProxyError(exc, request=request) from exc
+            raise requests.exceptions.ConnectionError(exc, request=request) from exc
+        except http.client.HTTPException as exc:
+            conn.close()
+            raise requests.exceptions.ConnectionError(exc, request=request) from exc
+        resp = HTTPResponse(body=raw, headers=HTTPHeaderDict(raw.getheaders()), status=raw.status,
+                            reason=raw.reason, preload_content=False, decode_content=True,
+                            original_response=raw)
+        response = HTTPAdapter.build_response(self, request, resp)
+        try:
+            if not stream:
+                response.content  # read it all now, then close: each exact request has its own connection
+        except (OSError, http.client.HTTPException, requests.RequestException) as exc:
+            conn.close()
+            raise requests.exceptions.ConnectionError(exc, request=request) from exc
+        finally:
+            if not stream:
+                conn.close()
+        return response
+
+
+@contextmanager
+def exact_sending(session: requests.Session):
+    """While active, requests marked with mark_exact() are sent byte for byte; others as before."""
+    saved = dict(session.adapters)
+    try:
+        for prefix in ("https://", "http://"):
+            session.mount(prefix, ExactAdapter(session.get_adapter(prefix)))
+        yield session
+    finally:
+        session.adapters.clear()
+        for prefix, adapter in saved.items():
+            session.adapters[prefix] = adapter
