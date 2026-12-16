@@ -592,7 +592,75 @@ def _generate_test_html(data: Dict[str, Any]) -> str:
     widths = (["17%", "21%", "32%", "13%", "17%"] if placed else ["17%", "22%", "42%", "19%"])
     return html + ('<section><h2 style="margin-bottom:4px">Results</h2>'
                    '<p class="muted" style="margin:0 0 16px">Payloads that got through are listed first.</p>'
-                   + _table(headers, rows, widths, fixed=True) + "</section>")
+                   + _table(headers, rows, widths, fixed=True) + "</section>") + _evasion_html(data.get("evasion"))
+
+
+_EVASION_WORDS = {"held": ("Held", "blocked"), "got_through": ("Got through", "through")}
+
+
+def _evasion_html(ev: Any) -> str:
+    """The Evasion section (signatures --evasion): headline, counts, and how to reproduce each variant.
+    Request option values never appear: only the variant's own placement, content type and wire value."""
+    if not isinstance(ev, dict):
+        return ""
+    from . import evasion
+
+    summary = ev.get("summary") or {}
+    if ev.get("not_run"):
+        return ('<section><h2 style="margin-bottom:4px">Evasion</h2>'
+                + _note(_e(f"Not run: {ev['not_run']}")) + "</section>")
+    text, kind = evasion.headline(summary)
+    html = (f'<section><h2 style="margin-bottom:4px">Evasion</h2>'
+            f'<p class="muted" style="margin:0 0 16px">Encoded and reshaped versions of payloads the WAF '
+            f'confirmed blocking. Held: still blocked. Got through: the WAF let the reshaped version pass.</p>'
+            f'<p class="{_HEADLINE_CLASS[kind]}" style="font-weight:600">{_e(text)}</p>')
+    level = summary.get("resilience")
+    stats = [
+        f'<div class="stat"><div class="label">Got through</div><div class="value through">'
+        f'{_e(summary.get("got_through", 0))}</div></div>',
+        f'<div class="stat"><div class="label">Held</div><div class="value blocked">'
+        f'{_e(summary.get("held", 0))}</div></div>',
+        f'<div class="stat"><div class="label">No answer or rate limited</div><div class="value">'
+        f'{_e(summary.get("errors", 0) + summary.get("rate_limited", 0))}</div></div>',
+        f'<div class="stat"><div class="label">Resilience</div><div class="value {_COVERAGE_CLASS.get(level, "")}">'
+        f'{_e(level.capitalize() if level else "Not judged")}</div></div>',
+    ]
+    html += f'<div class="stats">{"".join(stats)}</div>'
+    resilience = evasion.resilience_text(summary)
+    if resilience:
+        html += _note(_e(resilience + ("" if summary.get("judged") else "; too few variants to judge") + "."))
+    if summary.get("reached_app"):
+        html += _note(f"{_e(summary['reached_app'])} of them reached the app and caused an error in the response.",
+                      bad=True)
+    if ev.get("stopped"):
+        html += _note(_e(ev["stopped"]))
+    rows = sorted(ev.get("rows") or [], key=lambda r: {"got_through": 0, None: 1, "held": 2}.get(r.get("result"), 1))
+    body = []
+    for row in rows:
+        word, css = _EVASION_WORDS.get(row.get("result"), _RESULT_WORDS.get(str(row.get("status")), ("", "")))
+        code = row.get("http_code")
+        response = f"HTTP {code}" if str(code).isdigit() else str(code)
+        why = f'<div class="small">{_e(row.get("reason"))}</div>' if row.get("reason") and row.get("result") is None else ""
+        body.append(f'<tr><td><span class="pill {css}">{_e(word)}</span></td>'
+                    f'<td>{_e(_category_name(row.get("category")))}<div class="small">{_e(row.get("id"))}</div></td>'
+                    f'<td>{_e(row.get("technique"))}<div class="small">{_e(row.get("variant_id"))}</div></td>'
+                    f'<td>{_e(evasion.sent_as(row))}</td>'
+                    f'<td>{_shown_payload(row.get("wire_value", ""))}</td><td>{_e(response)}{why}</td></tr>')
+    if body:
+        html += ('<h3 style="margin-top:28px">Variants</h3><p class="muted" style="margin:0 0 16px">'
+                 'Those that got through are listed first. "Sent as" is the value exactly as it went on the wire.</p>'
+                 + _table(["Result", "Category", "Technique", "Sent in", "Sent as", "Response"], body,
+                          ["13%", "17%", "17%", "15%", "24%", "14%"], fixed=True))
+    facts = [("Controls", _e(f"{summary.get('controls', 0)} blocked payloads")),
+             ("Variants", _e(f"{summary.get('variants_sent', 0)} sent of {summary.get('variants_planned', 0)}")),
+             ("Requests", _e(ev.get("sent_requests", 0)))]
+    techniques = ev.get("techniques") or []
+    if techniques:
+        facts.append(("Techniques", _e(", ".join(f"{t.get('name')} {t.get('version') or ''}".strip()
+                                                 for t in techniques))))
+    if ev.get("skipped_variants"):
+        facts.append(("Skipped", _e(f"{len(ev['skipped_variants'])} variants (the JSON export lists why)")))
+    return html + f'<div style="margin-top:28px">{_facts(facts)}</div></section>'
 
 
 # ---- rate limit -------------------------------------------------------------

@@ -70,6 +70,21 @@ def _canned_run() -> dict:
             "summary_fields": list(sigtest.summarize(result["rows"]))}
 
 
+def _evasion_shape() -> dict:
+    """The fields of an evasion row, summary and export object (signatures --evasion, 1.4.0)."""
+    from wafmap import evasion
+    from wafmap import evasion_transforms as et
+
+    item = {"plugin": {"name": "SNAP", "cwe": "CWE-1"}, "payload": {"id": "a", "payload": "x"},
+            "technique": {"name": "T", "family": "syntax"}, "variant": {"id": "v"},
+            "rendered": et.render("x", [{"case": "upper"}], "query"), "control_id": "snap/a@query",
+            "row": {"basis": "status", "placement": "query"}}
+    row = evasion._row(item, 403, {"status": sigtest.BLOCKED, "reason": "", "vendor": None,
+                                   "reached_app": False, "basis": "status"})
+    return {"row_fields": list(row), "summary_fields": list(evasion.summarize([], {})),
+            "export_fields": list(evasion.export({}, {}))}
+
+
 def _snapshot() -> dict:
     here = os.path.dirname(plugin_loader.__file__)
     attacks, warnings = sigtest.prepare_plugins(plugin_loader.load_plugins(os.path.join(here, "attacks")))
@@ -81,6 +96,7 @@ def _snapshot() -> dict:
         "detection": {p["name"]: _detection(p) for p in detection},
         "detection_order": [p["name"] for p in detection],
         "run": _canned_run(),
+        "evasion": _evasion_shape(),
     }
 
 

@@ -609,3 +609,104 @@ def summarize(rows: List[dict], result: Optional[dict] = None) -> dict:
         "skipped_variants": len(result.get("skipped_variants") or []),
         "not_run": result.get("not_run"),
     }
+
+
+# ---- For the CLI, web UI and reports ----
+
+def select_techniques(techniques: List[dict], spec: str) -> Tuple[List[dict], List[str]]:
+    """(chosen, unknown words) for --techniques: comma-separated technique ids, names or families.
+    An empty spec keeps every loaded technique."""
+    words = [w.strip() for w in str(spec or "").split(",") if w.strip()]
+    if not words:
+        return list(techniques), []
+    chosen, unknown = [], []
+    for word in words:
+        key = name_key(word)
+        hits = [t for t in techniques if key in {name_key(str(t.get("name", ""))), name_key(sig.plugin_id(t)),
+                                                  name_key(str(t.get("family", "")))}]
+        if not hits:
+            unknown.append(word)
+        chosen += [t for t in hits if t not in chosen]
+    return chosen, unknown
+
+
+def technique_choices(techniques: List[dict]) -> List[str]:
+    """What --techniques accepts, for an error message."""
+    return sorted({sig.plugin_id(t) for t in techniques} | {str(t.get("family")) for t in techniques if t.get("family")})
+
+
+def upper_bound(plugins: List[dict], techniques: List[dict], placements: List[str], controls: str = "first",
+                max_requests: int = DEFAULT_MAX_REQUESTS) -> int:
+    """The most requests the evasion phase could add, as if every payload were confirmed blocked
+    (capped at max_requests, since over it the phase sends nothing). Shown before a run starts."""
+    rows = []
+    for plugin in plugins:
+        for payload in plugin.get("payloads") or []:
+            for placement in sig.placements_for(sig.payload_plugin(plugin, payload), placements):
+                rows.append({"status": sig.BLOCKED, "basis": "status", "category": str(plugin.get("name", "")),
+                             "placement": placement, "plugin_id": sig.plugin_id(plugin),
+                             "id": str(payload.get("id", ""))})
+    if not rows or not techniques:
+        return 0
+    picked = pick_controls({"rows": rows}, controls)
+    by_key = {(r["plugin_id"], r["id"], r["placement"]): r for r in rows}
+    plan = _plan(picked, plugins, techniques, by_key, {"skipped_variants": []})
+    if not plan:
+        return 0
+    shapes = {item["shape"] for item in plan}
+    moved = {item["moved_key"] for item in plan if item["moved_key"]}
+    count = 1 + len(shapes) + len(moved) + len(plan) + len(plan) // RECHECK_AFTER_HELD
+    return min(count, max(1, min(int(max_requests), MAX_REQUESTS)))
+
+
+def headline(summary: dict) -> Tuple[str, str]:
+    """The one-line verdict and its kind ("through", "defense" or "unknown"), saying what it rests on."""
+    if summary.get("not_run"):
+        return "Evasion wasn't run.", "unknown"
+    answered, held, through = summary.get("variants_answered", 0), summary.get("held", 0), summary.get("got_through", 0)
+    if not answered:
+        return "No variant got a usable response.", "unknown"
+    controls = summary.get("controls", 0)
+    text = (f"Held against {held} of {answered} variant{'s' if answered != 1 else ''} "
+            f"(from {controls} blocked payload{'s' if controls != 1 else ''})")
+    text += f"; {through} got through." if through else "."
+    if not summary.get("judged"):
+        text += " Too few variants to judge."
+    return text, ("through" if through else "defense")
+
+
+def resilience_text(summary: dict) -> str:
+    """"84% held (21 of 25 variants)", or "" when nothing was answered."""
+    if summary.get("resilience_pct") is None:
+        return ""
+    return (f"{summary['resilience_pct']:g}% held ({summary.get('held', 0)} of "
+            f"{summary.get('variants_answered', 0)} variants)")
+
+
+def sent_as(row: dict) -> str:
+    """How a variant was sent, in words: placement, then any request-level change."""
+    parts = [sig.placement_name(row.get("placement") or "query")]
+    if row.get("pad_bytes"):
+        size = row["pad_bytes"]
+        parts.append(f"{size // 1024} KB padding" if size % 1024 == 0 else f"{size} bytes padding")
+    if row.get("content_type"):
+        parts.append(str(row["content_type"]))
+    if row.get("duplicate_param"):
+        parts.append("parameter sent twice")
+    return ", ".join(parts)
+
+
+def export(result: dict, settings: dict) -> dict:
+    """The `evasion` object of a JSON export: rows, summary, techniques, and how it was run."""
+    return {
+        "settings": settings,
+        "summary": result.get("summary") or summarize(result.get("rows") or [], result),
+        "not_run": result.get("not_run"),
+        "stopped": result.get("stopped"),
+        "planned_requests": result.get("planned_requests", 0),
+        "sent_requests": result.get("sent_requests", 0),
+        "rate_limit_waits": {"count": result.get("waits", 0), "seconds": result.get("waited_seconds", 0.0)},
+        "techniques": result.get("techniques") or [],
+        "skipped_variants": result.get("skipped_variants") or [],
+        "rows": result.get("rows") or [],
+    }

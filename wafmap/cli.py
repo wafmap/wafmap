@@ -37,6 +37,7 @@ from .rate_limiter import (
 )
 from .report import generate_html_report, generate_json_report, now_timestamp
 from . import ui
+from . import evasion
 from . import signature_tests as sigtest
 from . import user_agent as wafmap_user_agent
 from .request_options import RequestOptionError, RequestOptions, build as build_request_options
@@ -835,6 +836,104 @@ def _render_test_results(url: str, rows: List[dict], verbose: bool) -> None:
     ui.table(headers, body, shrink=len(headers) - 1 if verbose else headers.index("Payload"))
 
 
+def _run_evasion(url, run, plugins, techniques, session, timeout, delay, controls, max_requests) -> dict:
+    """The evasion phase after a signature run, with its own progress bar."""
+    planned = [0]
+    with ui.progress(1, "Sending variants") as update:
+        sent = [0]
+
+        def progress(done: int, name: str) -> None:
+            sent[0] = done
+            update(done, name)
+
+        def waiting(seconds: float) -> None:
+            update(sent[0], f"rate limited: waiting {seconds:.0f} s, as the site asked" if seconds else "")
+
+        def on_planned(n: int) -> None:
+            planned[0] = n
+            update(0, "", total=max(n, 1))
+
+        return evasion.run_evasion(url, run, plugins, techniques, session, timeout=timeout, controls=controls,
+                                   max_requests=max_requests, delay=delay, on_progress=progress,
+                                   on_wait=waiting, on_planned=on_planned)
+
+
+def _count(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+_RESULT_WORD = {evasion.HELD: ("held", ui.DEFENSE), evasion.GOT_THROUGH: ("got through", ui.THROUGH)}
+
+
+def _print_evasion(result: dict, verbose: bool) -> None:
+    """The Evasion section: the headline, what got through, and a summary by family."""
+    summary = result.get("summary") or evasion.summarize(result.get("rows") or [], result)
+    ui.heading("Evasion")
+    if result.get("not_run"):
+        ui.paragraph(f"Not run: {result['not_run']}", style={"fg": ui.CAUTION})
+        return
+    text, kind = evasion.headline(summary)
+    click.echo(ui.INDENT + click.style(text, fg=_HEADLINE_COLOUR[kind], bold=True))
+    if summary.get("reached_app"):
+        ui.paragraph(f"{summary['reached_app']} of them reached the app and caused an error in the response.",
+                     style={"fg": ui.THROUGH})
+    if result.get("stopped"):
+        stopped = result["stopped"].replace(
+            sigtest.RATE_LIMIT_HINT, "Add --delay SECONDS (for example --delay 2) to stay under the site's rate limit.")
+        ui.paragraph(stopped, style={"fg": ui.CAUTION})
+    pairs = []
+    resilience = evasion.resilience_text(summary)
+    if resilience:
+        level = summary.get("resilience")
+        if level:
+            word, colour = _COVERAGE_TEXT[level]
+            pairs.append(("Resilience", click.style(word, fg=colour, bold=True) + ui.dim(f"  {resilience}")))
+        else:
+            pairs.append(("Resilience", resilience))
+    pairs.append(("Controls", _count(summary.get("controls", 0), "blocked payload")))
+    pairs.append(("Variants", f"{summary.get('variants_sent', 0)} sent of {summary.get('variants_planned', 0)} planned"))
+    if summary.get("errors"):
+        pairs.append(("No answer", str(summary["errors"])))
+    if summary.get("rate_limited"):
+        pairs.append(("Rate limited", str(summary["rate_limited"])))
+    if result.get("skipped_variants"):
+        pairs.append(("Skipped", _count(len(result["skipped_variants"]), "variant")
+                      + ("" if verbose else ui.dim("  (-v lists them)"))))
+    pairs.append(("Requests", f"{result.get('sent_requests', 0)} sent"))
+    if result.get("waits"):
+        pairs.append(("Waited", sigtest.waited_text(result["waits"], result["waited_seconds"])))
+    ui.rows(pairs)
+    rows = result.get("rows") or []
+    shown = rows if verbose else [r for r in rows if r.get("result") == evasion.GOT_THROUGH]
+    if shown:
+        ui.heading("Variants" if verbose else "Variants that got through")
+        headers = ["Category", "Technique", "Variant", "Sent in", "Sent as", "Result"] + (["HTTP", "Why"] if verbose else [])
+        body = []
+        for row in shown:
+            word, colour = _RESULT_WORD.get(row.get("result"), (None, None))
+            label = click.style(word, fg=colour) if word else ui.result_label(row["status"])
+            if row.get("reached_app"):
+                label += click.style(", reached app", fg=ui.THROUGH)
+            cells = [row["category"], row.get("technique", ""), row.get("variant_id", ""), evasion.sent_as(row),
+                     ui.truncate(row.get("wire_value", ""), 40), label]
+            if verbose:
+                cells += [str(row["http_code"]), ui.dim(ui.truncate(row.get("reason", ""), 60))]
+            body.append(cells)
+        ui.table(headers, body, shrink=4)
+    by_family = summary.get("by_family") or {}
+    if by_family:
+        ui.heading("By family")
+        ui.table(["Family", "Held", "Got through", "Other"],
+                 [[family, entry["held"], click.style(str(entry["got_through"]), fg=ui.THROUGH)
+                   if entry["got_through"] else "0", ui.dim(str(entry["other"]))]
+                  for family, entry in sorted(by_family.items())])
+    if verbose and result.get("skipped_variants"):
+        ui.heading("Skipped variants")
+        ui.table(["Technique", "Variant", "Why"],
+                 [[s["technique"], s["variant_id"], ui.dim(s["reason"])] for s in result["skipped_variants"]],
+                 shrink=2)
+
+
 @cli.command(short_help="Send attack payloads and see which ones get past the WAF.")
 @click.argument("url")
 @click.option("-v", "--verbose", is_flag=True,
@@ -868,6 +967,20 @@ def _render_test_results(url: str, rows: List[dict], verbose: bool) -> None:
              help="Where to put each payload: query, form, json, cookie, header (Referer), a comma-separated "
                   "list, or all. Each placement is a separate request. Payloads whose category fixes where "
                   "they go (a User-Agent, a path) are sent once.")
+@click.option("--evasion", "evasion_on", is_flag=True,
+             help="After the signature test, also send encoded and reshaped versions of the payloads the "
+                  "WAF confirmed blocking, and report which ones it still holds.")
+@click.option("--techniques", "techniques_spec", metavar="IDS", default="",
+             help="With --evasion: comma-separated technique ids or families (encoding, syntax, request) "
+                  "to use. Default: every loaded technique.")
+@click.option("--evasion-controls", type=click.Choice(evasion.CONTROL_MODES, case_sensitive=False),
+             default="first", show_default=True,
+             help="With --evasion: which blocked payloads to reshape: the first per category and placement, "
+                  "or all of them.")
+@click.option("--max-evasion-requests", type=click.IntRange(1, evasion.MAX_REQUESTS),
+             default=evasion.DEFAULT_MAX_REQUESTS, show_default=True, metavar="N",
+             help=f"With --evasion: the most requests it may add (at most {evasion.MAX_REQUESTS}). "
+                  "Over it, nothing more is sent.")
 @click.option("--html", metavar="FILE", help="Also save the results as an HTML report.")
 @click.option("--json", metavar="FILE", help="Also save the results as JSON.")
 @click.option("-y", "--yes", is_flag=True,
@@ -877,7 +990,9 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
                only_plugins: str, sort_column: str, timeout: int, delay: float,
                html: Optional[str], json: Optional[str], yes: bool,
                headers: tuple = (), cookie: Optional[str] = None, proxy: Optional[str] = None,
-               placements: Optional[List[str]] = None, plugin_dirs: tuple = (), plugin_source: str = "all"):
+               placements: Optional[List[str]] = None, plugin_dirs: tuple = (), plugin_source: str = "all",
+               evasion_on: bool = False, techniques_spec: str = "", evasion_controls: str = "first",
+               max_evasion_requests: int = evasion.DEFAULT_MAX_REQUESTS):
     """Send attack payloads to URL and report which ones get through.
 
     Each payload is a real attack string (SQL injection, XSS, path traversal
@@ -889,6 +1004,14 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
     is sent (-y skips the prompt).
     """
     url = normalize_url(url)
+    if not evasion_on:
+        ctx = click.get_current_context()
+        given = [f"--{name.replace('_', '-')}" if name != "techniques_spec" else "--techniques"
+                 for name in ("techniques_spec", "evasion_controls", "max_evasion_requests")
+                 if ctx.get_parameter_source(name) not in (click.core.ParameterSource.DEFAULT, None)]
+        if given:
+            raise click.UsageError(f"{', '.join(given)} only works with --evasion.")
+    evasion_controls = evasion_controls.lower()
     options = _request_options(headers, cookie, proxy, "Set the User-Agent with -u, not -H.")
     session = get_session()
     final_user_agent = get_user_agent(user_agent)
@@ -923,6 +1046,18 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
     if not plugins:
         ui.error("No matching attack plugins found.")
         return
+    techniques: List[dict] = []
+    if evasion_on:
+        plugin_loader.evasion_warnings.clear()
+        loaded = plugin_loader.load_evasion_plugins() or []
+        for warning in plugin_loader.evasion_warnings:
+            ui.warning(warning)
+        techniques, unknown = evasion.select_techniques(loaded, techniques_spec)
+        if unknown:
+            choices = evasion.technique_choices(loaded)
+            raise click.UsageError(
+                f"Unknown technique{'' if len(unknown) == 1 else 's'} for --techniques: {', '.join(unknown)}. "
+                + (f"Choose from: {', '.join(choices)}." if choices else "No technique plugins are loaded."))
 
     placements = placements or ["query"]
     payloads = sum(len(p.get("payloads") or []) for p in plugins)
@@ -935,9 +1070,15 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
     if placements != ["query"]:
         target_rows.append(("Sent in", ", ".join(sigtest.placement_name(pl) for pl in placements)
                             + ui.dim(f"  ({total_payloads} requests)")))
+    evasion_most = 0
+    if evasion_on:
+        evasion_most = evasion.upper_bound(plugins, techniques, placements, evasion_controls, max_evasion_requests)
+        count = len(techniques)
+        target_rows.append(("Evasion", (f"{count} technique{'' if count == 1 else 's'}, up to {evasion_most} "
+                                        f"more requests" if techniques else ui.dim("no technique plugins loaded"))))
     ui.rows(target_rows, indent="")
     if not yes:
-        _confirm_signatures(url, total_payloads, delay)
+        _confirm_signatures(url, total_payloads, delay, evasion_most)
 
     with ui.progress(total_payloads, "Sending payloads") as update:
         sent = [0]
@@ -954,6 +1095,10 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
                                          on_planned=lambda n: update(sent[0], "", total=n))
     baseline, rows = run["baseline"], run["rows"]
     summary = sigtest.summarize(rows, run["planned"])
+    evasion_result = None
+    if evasion_on:
+        evasion_result = _run_evasion(url, run, plugins, techniques, session, timeout, delay, evasion_controls,
+                                      max_evasion_requests)
 
     sorted_rows = _sort_test_rows(rows, sort_column)
     if baseline["error"]:
@@ -965,6 +1110,8 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
             sigtest.RATE_LIMIT_HINT, "Add --delay SECONDS (for example --delay 2) to stay under the site's rate limit.")
         _print_test_summary(summary, baseline, stopped or None, run)
         _print_by_placement(summary, run["skipped_placements"], run["placements"])
+    if evasion_result is not None:
+        _print_evasion(evasion_result, verbose)
 
     export_data = {
         "command": "signatures",
@@ -1006,6 +1153,11 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
             for row in sorted_rows
         ],
     }
+    if evasion_result is not None:
+        # Only with --evasion: everything above is exactly what a run without it exports.
+        export_data["evasion"] = evasion.export(evasion_result, {
+            "controls": evasion_controls, "max_requests": max_evasion_requests,
+            "techniques": techniques_spec or "all"})
     if html:
         generate_html_report(export_data, html)
     if json:
@@ -1015,10 +1167,13 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
         raise SystemExit(1)
 
 
-def _confirm_signatures(url: str, total: int, delay: float = 0.0) -> None:
+def _confirm_signatures(url: str, total: int, delay: float = 0.0, evasion_most: int = 0) -> None:
     """Show what is about to be sent and require an explicit yes."""
     click.echo(err=True)
     click.echo(ui.bold(f"This sends {total} attack payloads (and one normal request) to {ui.clean(url)}."), err=True)
+    if evasion_most:
+        click.echo(f"Evasion then adds up to {evasion_most} more requests: reshaped versions of the payloads "
+                   "the WAF blocks.", err=True)
     if delay:
         click.echo(f"They go {delay:g} s apart, so this takes at least {total * delay:.0f} s.", err=True)
     ui.warning("These are real attack strings. Only continue if you are authorised to test this site.")
