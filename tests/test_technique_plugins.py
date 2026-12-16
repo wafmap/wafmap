@@ -45,6 +45,15 @@ def _engine_is_1_4(monkeypatch):
     monkeypatch.setattr(loader, "_engine_version", lambda: "1.4.0")
 
 
+@pytest.fixture(autouse=True)
+def _no_bundled_techniques(monkeypatch, tmp_path):
+    """These tests build their own technique sets; the bundled starter set is tested in
+    test_technique_updates.py."""
+    empty = tmp_path / "no-bundled-techniques"
+    empty.mkdir()
+    monkeypatch.setattr(loader, "EVASION_DIR", str(empty))
+
+
 def _errors(plugin, strict=False):
     return [f for f in plugin_schema.check_plugin(plugin, strict=strict) if f["level"] == plugin_schema.ERROR]
 

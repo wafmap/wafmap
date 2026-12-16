@@ -1,0 +1,24 @@
+schema_version: "1"
+id: double-percent-encoding
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.4.0"
+references:
+  - "https://owasp.org/www-community/Double_Encoding"
+  - "https://cwe.mitre.org/data/definitions/174.html"
+name: DOUBLE_PERCENT_ENCODING
+description: >
+  Percent-encodes a blocked payload twice, so it reads as the attack only after a second
+  decoding step. Tests whether the WAF decodes as often as the application behind it.
+family: encoding
+applies_to: any
+variants:
+  - id: special
+    description: Special characters encoded twice (' becomes %2527)
+    transforms:
+      - double_percent_encode: {chars: special}
+  - id: all
+    description: Every character encoded twice
+    transforms:
+      - double_percent_encode: {chars: all}

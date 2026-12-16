@@ -171,10 +171,14 @@ def test_validate_reports_files_the_engine_would_not_load(tmp_path):
     assert ".yaml files only" in result.output
 
 
-def test_validate_bundled_plugins_pass():
+def test_validate_bundled_plugins_pass(monkeypatch):
+    from wafmap import plugins as loader
+
+    # The bundled technique plugins need 1.4.0, the version they ship in (the package says 1.3.0 until then).
+    monkeypatch.setattr(loader, "_engine_version", lambda: "1.4.0")
     result = CliRunner().invoke(_cli(), ["plugins", "validate", BUNDLED])
     assert result.exit_code == 0, result.output
-    assert "72 files checked: 0 errors, 0 warnings." in result.output
+    assert "83 files checked: 0 errors, 0 warnings." in result.output
 
 
 def test_a_payloads_request_is_checked_merged_with_its_plugins():

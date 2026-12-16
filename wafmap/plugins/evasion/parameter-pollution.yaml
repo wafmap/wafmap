@@ -1,0 +1,24 @@
+schema_version: "1"
+id: parameter-pollution
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.4.0"
+references:
+  - "https://owasp.org/www-project-web-security-testing-guide/latest/4-Web_Application_Security_Testing/07-Input_Validation_Testing/04-Testing_for_HTTP_Parameter_Pollution"
+name: PARAMETER_POLLUTION
+description: >
+  Sends the parameter twice, once with a harmless value and once with the blocked payload.
+  Servers differ in which copy they use; a WAF that checks only one copy can miss the other.
+family: request
+applies_to:
+  sent_in: [query, form]
+variants:
+  - id: payload_last
+    description: The harmless copy first, the payload second
+    transforms:
+      - duplicate_param: payload_last
+  - id: payload_first
+    description: The payload first, the harmless copy second
+    transforms:
+      - duplicate_param: payload_first

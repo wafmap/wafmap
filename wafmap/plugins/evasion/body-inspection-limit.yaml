@@ -1,0 +1,32 @@
+schema_version: "1"
+id: body-inspection-limit
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.4.0"
+references:
+  - "https://docs.aws.amazon.com/waf/latest/developerguide/web-request-body-inspection.html"
+  - "https://github.com/owasp-modsecurity/ModSecurity/wiki/Reference-Manual-(v3.x)#secrequestbodylimit"
+name: BODY_INSPECTION_LIMIT
+description: >
+  Puts the payload after harmless padding in a request body. Many WAFs inspect only the first
+  part of a body; this shows whether a payload past that point is still blocked. A site that
+  refuses large bodies outright is reported as skipped, not as protected.
+family: request
+applies_to: any
+variants:
+  - id: form_8k
+    description: Form body, payload after 8 KB of padding
+    transforms:
+      - placement: form
+      - pad_body: {bytes: 8192}
+  - id: form_128k
+    description: Form body, payload after 128 KB of padding
+    transforms:
+      - placement: form
+      - pad_body: {bytes: 131072}
+  - id: json_128k
+    description: JSON body, payload after 128 KB of padding
+    transforms:
+      - placement: json
+      - pad_body: {bytes: 131072}

@@ -1,0 +1,19 @@
+schema_version: "1"
+id: multipart-field
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.4.0"
+references:
+  - "https://www.rfc-editor.org/rfc/rfc7578"
+name: MULTIPART_FIELD
+description: >
+  Moves a payload the WAF blocked in the query string into a multipart form field, the format
+  file uploads use. Tests whether the WAF parses multipart bodies as closely as query strings.
+family: request
+applies_to: any
+variants:
+  - id: multipart
+    description: The payload as a multipart/form-data field
+    transforms:
+      - placement: multipart

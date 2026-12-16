@@ -1,0 +1,20 @@
+schema_version: "1"
+id: percent-u-encoding
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.4.0"
+references:
+  - "https://capec.mitre.org/data/definitions/71.html"
+  - "https://cwe.mitre.org/data/definitions/176.html"
+name: PERCENT_U_ENCODING
+description: >
+  Writes special characters as %uXXXX, a non-standard encoding that Microsoft IIS and some
+  application frameworks still decode. Sent byte for byte, never re-encoded on the way out.
+family: encoding
+applies_to: any
+variants:
+  - id: percent_u
+    description: Special characters as %uXXXX (' becomes %u0027)
+    transforms:
+      - percent_u: null

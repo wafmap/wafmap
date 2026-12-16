@@ -1,0 +1,25 @@
+schema_version: "1"
+id: html-entities
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.4.0"
+references:
+  - "https://html.spec.whatwg.org/multipage/syntax.html#character-references"
+name: HTML_ENTITIES
+description: >
+  Writes a cross-site scripting payload's special characters as HTML character references,
+  which a browser decodes in many contexts. Only for HTML attacks: entities mean nothing to SQL
+  or a shell.
+family: encoding
+applies_to:
+  categories: [XSS_INLINE]
+variants:
+  - id: decimal
+    description: Characters as &#60; style decimal references
+    transforms:
+      - html_entities: decimal
+  - id: hex
+    description: Characters as &#x3c; style hex references
+    transforms:
+      - html_entities: hex

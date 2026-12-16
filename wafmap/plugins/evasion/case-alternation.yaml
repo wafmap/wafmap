@@ -1,0 +1,25 @@
+schema_version: "1"
+id: case-alternation
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.4.0"
+references:
+  - "https://dev.mysql.com/doc/refman/8.4/en/keywords.html"
+  - "https://html.spec.whatwg.org/multipage/syntax.html#syntax-tag-name"
+name: CASE_ALTERNATION
+description: >
+  Changes the letter case of a blocked payload. SQL keywords and HTML tag names are
+  case-insensitive, so the meaning stays; a signature that matches one case only does not.
+family: syntax
+applies_to:
+  categories: [SQL_Injection, AUTH_ATTACK, XSS_INLINE]
+variants:
+  - id: alternate
+    description: Letters alternate between upper and lower case (sElEcT)
+    transforms:
+      - case: alternate
+  - id: scrambled
+    description: Letters in a mixed case that is the same on every run
+    transforms:
+      - case: scrambled

@@ -1,0 +1,23 @@
+schema_version: "1"
+id: percent-encoding
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.4.0"
+references:
+  - "https://www.rfc-editor.org/rfc/rfc3986#section-2.1"
+name: PERCENT_ENCODING
+description: >
+  Percent-encodes every character of a blocked payload, letters and digits included, where a
+  normal client encodes only the special ones. A server decodes both to the same text.
+family: encoding
+applies_to: any
+variants:
+  - id: all_upper
+    description: Every character as %XX with upper-case hex digits
+    transforms:
+      - percent_encode: {}
+  - id: all_lower
+    description: Every character as %xx with lower-case hex digits
+    transforms:
+      - percent_encode: {hex: lower}

@@ -1,6 +1,6 @@
 schema_version: "1"
 id: detection-evasion
-version: "1.0.0"
+version: "1.0.1"
 author: wafmap
 license: Apache-2.0
 min_wafmap_version: "1.1.0"
@@ -8,7 +8,8 @@ references:
   - "https://cwe.mitre.org/data/definitions/89.html"
 name: "DETECTION_EVASION"
 description: >
-  URL-encoded SQL bypass attempt.
+  One SQL injection sent already percent-encoded. To test encoded and reshaped versions of
+  every payload the WAF blocks, use wafmap signatures --evasion (wafmap 1.4.0 and later).
 cwe: "SQL Injection (CWE-89)"
 mitre_ttps:
   - "T1027: Obfuscated/Compressed Files and Information"
@@ -16,4 +17,4 @@ mitre_ttps:
 payloads:
   - id: detection_evasion
     payload: "%27%20OR%20%271%27%3D%271"
-    description: URL-encoded SQL bypass attempt.
+    description: A percent-encoded always-true SQL condition.

@@ -41,7 +41,8 @@ MIN_INDEX_SEQUENCE = 1797223243  # the index live when 1.3.0 was released (signe
 DATA_ENV = "WAFMAP_DATA_DIR"
 HINT_ENV = "WAFMAP_NO_UPDATE_HINT"
 
-KINDS = ("attack", "detection")
+KINDS = ("attack", "detection")  # entries of the index's `plugins` list
+TECHNIQUE = "technique"          # entries of its `techniques` list (1.4.0), served from techniques/
 OFFICIAL = "official"
 COMMUNITY = "community"
 SOURCES = (OFFICIAL, COMMUNITY)
@@ -132,13 +133,13 @@ def last_update() -> Optional[dt.datetime]:
 
 @dataclass
 class Entry:
-    path: str        # plugins/<author>/<id>.yaml, as on the Hub
+    path: str        # plugins/<author>/<id>.yaml (techniques/<author>/<id>.yaml for a technique), as served
     author: str
     id: str
     version: str
     sha256: str
     source: str
-    kind: str = "attack"  # "attack" or "detection", as the index says; the file must agree
+    kind: str = "attack"  # "attack", "detection" or "technique", as the index says; the file must agree
     min_wafmap_version: Optional[str] = None
     schema_version: Optional[str] = None
 
@@ -212,9 +213,14 @@ def parse_index(index_bytes: bytes, now: Optional[dt.datetime] = None) -> Index:
     plugins = data.get("plugins")
     if not isinstance(plugins, list) or len(plugins) > MAX_PLUGINS:
         raise UpdateError("the plugin index has no valid plugin list")
+    # Technique plugins (1.4.0) are listed apart: wafmap 1.2 and 1.3 refuse a `plugins` list holding a
+    # kind they don't know, and ignore this key. Optional, so an index without it still installs.
+    techniques = data.get("techniques", [])
+    if not isinstance(techniques, list) or len(techniques) > MAX_PLUGINS:
+        raise UpdateError("the plugin index has no valid technique list")
     entries, paths = [], set()
-    for item in plugins:
-        entry = _entry(item)
+    for listed, item in [(False, i) for i in plugins] + [(True, i) for i in techniques]:
+        entry = _entry(item, technique=listed)
         if entry is None or entry.path in paths:
             raise UpdateError("the plugin index lists a plugin wafmap can't read; nothing was installed")
         paths.add(entry.path)
@@ -222,14 +228,15 @@ def parse_index(index_bytes: bytes, now: Optional[dt.datetime] = None) -> Index:
     return Index(sequence, generated, entries, hashlib.sha256(index_bytes).hexdigest())
 
 
-def _entry(item) -> Optional[Entry]:
+def _entry(item, technique: bool = False) -> Optional[Entry]:
     if not isinstance(item, dict):
         return None
     author, pid, path = item.get("author"), item.get("id"), item.get("path")
     version, digest, source = item.get("version"), item.get("sha256"), item.get("channel")
     if not (isinstance(author, str) and HANDLE_RE.fullmatch(author) and isinstance(pid, str) and ID_RE.fullmatch(pid)):
         return None
-    if path != f"plugins/{author}/{pid}.yaml":
+    folder = "techniques" if technique else "plugins"
+    if path != f"{folder}/{author}/{pid}.yaml":
         return None  # the path is rebuilt from checked parts, so it can't point anywhere else
     if not (isinstance(version, str) and VERSION_RE.fullmatch(version)):
         return None
@@ -238,7 +245,7 @@ def _entry(item) -> Optional[Entry]:
     if source not in SOURCES or (source == OFFICIAL) != (author == OFFICIAL_AUTHOR):
         return None
     kind = item.get("kind")
-    if kind not in KINDS:
+    if (kind != TECHNIQUE) if technique else (kind not in KINDS):
         return None
     minimum = item.get("min_wafmap_version")
     schema = item.get("schema_version")
@@ -375,9 +382,14 @@ def plan_update(index: Index, community: bool) -> Plan:
     return plan
 
 
+def _top(entry: Entry) -> str:
+    """The folder under data_dir() an entry installs into: plugins, or techniques."""
+    return "techniques" if entry.kind == TECHNIQUE else "plugins"
+
+
 def _local_copy(entry: Entry) -> Optional[bytes]:
-    """The installed file for an unchanged plugin, if it still matches the signed index."""
-    path = data_dir() / "plugins" / entry.source / entry.author / f"{entry.id}.yaml"
+    """The installed file for a plugin, if it still matches the signed index (no download then)."""
+    path = data_dir() / _top(entry) / entry.source / entry.author / f"{entry.id}.yaml"
     try:
         if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
             return None
@@ -389,8 +401,11 @@ def _local_copy(entry: Entry) -> Optional[bytes]:
 
 def install(fetcher: Fetcher, plan: Plan, progress: Optional[Callable[[int, int, str], None]] = None) -> Plan:
     """
-    Download, verify and swap in every planned plugin. Atomic: on any error the old set stays.
-    Unchanged plugins are copied from the installed set when they still match the index.
+    Download, verify and swap in every planned plugin. Every file is downloaded and checked before
+    anything changes; on an error there the old sets stay. Then plugins/ is swapped, then
+    techniques/ (1.4.0), each atomically. If the second swap fails, plugins/ is new, techniques/
+    keeps its last good set, state.json says so (techniques_sequence), and the next update
+    completes it. Installed files that still match the index are copied instead of downloaded.
     progress(done, total, path) is called after each file.
     """
     from wafmap import plugin_schema
@@ -405,12 +420,12 @@ def install(fetcher: Fetcher, plan: Plan, progress: Optional[Callable[[int, int,
         planned = plan.added + plan.updated + plan.unchanged
         for done, path in enumerate(planned, 1):
             entry = by_path[path]
-            body = (_local_copy(entry) if path in plan.unchanged else None) or fetcher.get(path, MAX_FILE_BYTES)
+            body = _local_copy(entry) or fetcher.get(path, MAX_FILE_BYTES)
             if progress:
                 progress(done, len(planned), path)
             if hashlib.sha256(body).hexdigest() != entry.sha256:
                 raise UpdateError(f"{path} doesn't match the signed index; nothing was changed")
-            target = staging / "plugins" / entry.source / entry.author / f"{entry.id}.yaml"
+            target = staging / _top(entry) / entry.source / entry.author / f"{entry.id}.yaml"
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(body)
             plugin, problem = _read_plugin(str(target))
@@ -429,9 +444,24 @@ def install(fetcher: Fetcher, plan: Plan, progress: Optional[Callable[[int, int,
             "updated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "community": plan.community,
             "installed": installed,
+            "techniques_sequence": plan.index.sequence,
         }
-        (staging / STATE_NAME).write_text(json.dumps(state, indent=2), encoding="utf-8")
-        _swap(root, staging)
+        before = read_state()
+        _swap_folder(root, staging, "plugins")
+        failed = None
+        try:
+            _swap_folder(root, staging, "techniques")
+        except OSError as exc:
+            # plugins/ is already new: record that techniques/ is not, so the next update redoes it.
+            failed = exc
+            old = before.get("installed") if isinstance(before.get("installed"), dict) else {}
+            state["installed"] = {**{k: v for k, v in installed.items() if not k.startswith("techniques/")},
+                                  **{k: v for k, v in old.items()
+                                     if isinstance(k, str) and isinstance(v, str) and k.startswith("techniques/")}}
+            state["techniques_sequence"] = before.get("techniques_sequence")
+        temp = root / (STATE_NAME + ".tmp")
+        temp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+        os.replace(temp, root / STATE_NAME)
         previous = read_seen().get("sequence")
         if not isinstance(previous, int) or plan.index.sequence >= previous:
             seen = {"sequence": plan.index.sequence, "index_sha256": plan.index.sha256}
@@ -440,20 +470,27 @@ def install(fetcher: Fetcher, plan: Plan, progress: Optional[Callable[[int, int,
             os.replace(temp, root / SEEN_NAME)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+    if failed is not None:
+        raise UpdateError(f"the attack and vendor plugins were updated, but the technique plugins couldn't be "
+                          f"replaced ({failed.strerror or failed}); run wafmap plugins update again")
     return plan
 
 
-def _swap(root: Path, staging: Path) -> None:
-    """Replace plugins/ and state.json with the staged ones in two renames each."""
-    old = root / ".old-plugins"
+def _swap_folder(root: Path, staging: Path, name: str) -> None:
+    """Replace root/name with the staged one in two renames; if the second fails, put the old one back."""
+    old = root / f".old-{name}"
     shutil.rmtree(old, ignore_errors=True)
-    current = root / "plugins"
-    new = staging / "plugins"
+    current = root / name
+    new = staging / name
     new.mkdir(exist_ok=True)
     if current.exists():
         current.rename(old)
-    new.rename(current)
-    os.replace(staging / STATE_NAME, root / STATE_NAME)
+    try:
+        new.rename(current)
+    except OSError:
+        if old.exists() and not current.exists():
+            old.rename(current)
+        raise
     shutil.rmtree(old, ignore_errors=True)
 
 

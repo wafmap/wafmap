@@ -1,0 +1,30 @@
+schema_version: "1"
+id: content-type-mismatch
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.4.0"
+references:
+  - "https://www.rfc-editor.org/rfc/rfc9110#name-content-type"
+name: CONTENT_TYPE_MISMATCH
+description: >
+  Sends the payload in a request body labelled with a different content type than it really
+  has. Tests whether the WAF still inspects a body it can't parse as the type it was told.
+family: request
+applies_to: any
+variants:
+  - id: form_as_text
+    description: A form body labelled text/plain
+    transforms:
+      - placement: form
+      - content_type: text/plain
+  - id: form_as_binary
+    description: A form body labelled application/octet-stream
+    transforms:
+      - placement: form
+      - content_type: application/octet-stream
+  - id: json_as_text
+    description: A JSON body labelled text/plain
+    transforms:
+      - placement: json
+      - content_type: text/plain

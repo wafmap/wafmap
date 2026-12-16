@@ -1,0 +1,25 @@
+schema_version: "1"
+id: whitespace-alternatives
+version: "1.0.0"
+author: wafmap
+license: Apache-2.0
+min_wafmap_version: "1.4.0"
+references:
+  - "https://dev.mysql.com/doc/refman/8.4/en/lexical-structure.html"
+  - "https://www.postgresql.org/docs/current/sql-syntax-lexical.html"
+name: WHITESPACE_ALTERNATIVES
+description: >
+  Replaces the spaces in a SQL injection with other whitespace that databases accept between
+  tokens. Tests signatures that only look for a plain space.
+family: syntax
+applies_to:
+  categories: [SQL_Injection, AUTH_ATTACK]
+variants:
+  - id: tabs
+    description: Every space becomes a tab
+    transforms:
+      - replace: {" ": "\t"}
+  - id: line_breaks
+    description: Every space becomes a line break
+    transforms:
+      - replace: {" ": "\n"}

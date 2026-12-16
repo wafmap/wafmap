@@ -1,10 +1,10 @@
 {
   "hub": "https://github.com/wafmap/wafmap-hub",
-  "hub_commit": "5b7a3eb3e150b4b1fee295e882616bffbcb8d688",
+  "hub_commit": "454160f759818fc8ae70bd82e2300d3752dbdcc9",
   "files": {
     "attacks/auth-attack.yaml": "e8b9bad645e76649fecef6999d0df4b85e66515ca56684c4d3f85f54ad8897cf",
     "attacks/command-execution.yaml": "f9ed1471d59edc0f398b302d866c6efe1afde3b58c350fe1547ce3642c81fc95",
-    "attacks/detection-evasion.yaml": "a7a6e6cd262e4173d6c7c686cee00aedc7a29d83a7a2191e9a13dd23afcf45a3",
+    "attacks/detection-evasion.yaml": "b930e3413473aaaf535962a679f097fa57b907b09b4d02a05ba7fcd61273a755",
     "attacks/http-response-splitting.yaml": "ef4f464ef981ad1f11b3412a9917b9e5c1505c74197683d8e9fb4eac3dd590e1",
     "attacks/ldap-injection.yaml": "de95500ba14ab4965155a3c8c07dfe838970d86207a62d79cd6bc155af3ff80d",
     "attacks/log4shell.yaml": "cc78d9ac7e2c3f1d4750021db7dac8b13763fe91f046d2464db0ea1836594445",
@@ -73,6 +73,17 @@
     "detection/varnish.yaml": "6c8405fac8423d6353098297cd2ee2cecc8a04041ba8add6c68f5725597730a2",
     "detection/vercel.yaml": "2b712d30f84a313fcf8d38da765be3a43bb1091a515f4512ad73b025e7bdacff",
     "detection/wallarm.yaml": "d344e76078e117457f55e90d42e3456e2585a956cb6f8f5a0ec85ca3264fa846",
-    "detection/wordfence.yaml": "86defb53aa9af190e3df67d80c7cbd9cbbc20721112335cf3c4e447382c7f49f"
+    "detection/wordfence.yaml": "86defb53aa9af190e3df67d80c7cbd9cbbc20721112335cf3c4e447382c7f49f",
+    "evasion/body-inspection-limit.yaml": "4fea3236161548619a2c81384488bc28c5a874e352c52202d73750a9f8e8e026",
+    "evasion/case-alternation.yaml": "6f115755d6074edf1ee7a94236d0522919cfcf2323a126a172f1a3fb65dc9305",
+    "evasion/content-type-mismatch.yaml": "88554b9f26fb863477fc1d2c2ea66356b610ea5072a0d913c545fd48fafa4f38",
+    "evasion/double-percent-encoding.yaml": "7a9bac5d4b6da433f650e6f377f4f213ad61394eb6359ee4227dfce712d40308",
+    "evasion/html-entities.yaml": "a153bc5c23c60056104617529ae23d738317b54b791ed58c6030accd7d0ab19c",
+    "evasion/multipart-field.yaml": "6e872346bb4802b0bb43376f33cec8004554980899a7ae2da554a6e08f48b599",
+    "evasion/parameter-pollution.yaml": "7a0770d8c49387760e6745f6448ca1b5b61f6795a895633ed6603ca39ee32968",
+    "evasion/percent-encoding.yaml": "43ee3b22a1a27cc2af570a5d6610fcaacddce9f809fa78eb7b9512d454e6c18f",
+    "evasion/percent-u-encoding.yaml": "22b73fc4842811e02379d9666d132f011f5e8281f32cd13598e5bd46373f1841",
+    "evasion/sql-inline-comments.yaml": "da4a028bc257f8443c834ab3cb797ce74a3286c5af55d83e00aab03099dd4b6a",
+    "evasion/whitespace-alternatives.yaml": "2a43ac2751c86b8302bc5ef7dbe95f2394716cdbbf335f9aa0cf4f8e35a04a89"
   }
 }

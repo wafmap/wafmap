@@ -23,6 +23,7 @@ BUNDLED, OFFICIAL, COMMUNITY, LOCAL = "bundled", "official", "community", "local
 # False for --source bundled: downloaded plugins are ignored, so a run matches any other copy of
 # this wafmap version.
 include_downloads = True
+EVASION_DIR = os.path.join(os.path.dirname(__file__), "evasion")  # the bundled technique plugins (1.4.0)
 
 # The signed index sequence the downloaded plugins of the last load came from, or None.
 loaded_index_sequence: Optional[int] = None
@@ -248,7 +249,7 @@ def load_evasion_plugins():
     technique plugins are left to the other loaders, which report their problems.
     """
     warnings: List[str] = []
-    plugins = _with_downloads("technique", os.path.join(os.path.dirname(__file__), "evasion"), warnings)
+    plugins = _with_downloads("technique", EVASION_DIR, warnings)
     for folder in extra_plugin_dirs():
         local = [p for p in load_plugins(folder, []) if plugin_schema.plugin_kind(p) == "technique"]
         plugins += _tagged(local, LOCAL)

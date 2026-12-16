@@ -1418,7 +1418,7 @@ def plugins_group() -> None:
 @click.option("--proxy", metavar="URL", help="Send the download through this HTTP(S) proxy.")
 def plugins_update(check_only: bool, community: Optional[bool], from_dir: Optional[str], proxy: Optional[str]) -> None:
     """
-    Download the latest attack plugins from the wafmap Hub (hub.wafmap.com).
+    Download the latest attack, vendor and technique plugins from the wafmap Hub (hub.wafmap.com).
 
     Plugins are installed only from an index signed by the wafmap maintainer, and only
     when each file matches it. They go to a folder of your own (see `wafmap plugins list`),

@@ -7,7 +7,8 @@
 Every plugin lives in the wafmap Hub (https://github.com/wafmap/wafmap-hub); its official folder,
 plugins/wafmap/, is the only place they are edited. A release bundles a snapshot of that folder
 from one Hub commit, so wafmap works offline and every copy of a version runs the same plugins.
-Attack plugins go to wafmap/plugins/attacks/, vendor plugins to wafmap/plugins/detection/, and
+Attack plugins go to wafmap/plugins/attacks/, vendor plugins to wafmap/plugins/detection/,
+technique plugins (signatures --evasion, 1.4.0) to wafmap/plugins/evasion/, and
 wafmap/plugins/hub-snapshot.json records the commit and each file's SHA-256 (tests check the
 bundled files against it). The Hub checkout must be clean, so the commit says exactly what was
 copied. --check exits 1 if the bundled files differ from the Hub at the recorded commit.
@@ -24,7 +25,7 @@ import yaml
 ENGINE = Path(__file__).resolve().parent.parent
 BUNDLE = ENGINE / "wafmap" / "plugins"
 MANIFEST = BUNDLE / "hub-snapshot.json"
-FOLDERS = {"attack": "attacks", "detection": "detection"}
+FOLDERS = {"attack": "attacks", "detection": "detection", "technique": "evasion"}
 
 
 def git(hub: Path, *args: str) -> str:
@@ -35,7 +36,9 @@ def kind(text: str) -> str:
     data = yaml.safe_load(text)
     if not isinstance(data, dict):
         raise SystemExit("not a plugin")
-    return "attack" if "payloads" in data else "detection"
+    if "payloads" in data:
+        return "attack"
+    return "technique" if "variants" in data else "detection"
 
 
 def snapshot(hub: Path, commit: str) -> dict:
@@ -74,6 +77,7 @@ def main(argv=None) -> int:
     commit = git(hub, "rev-parse", "HEAD")
     files = snapshot(hub, commit)
     for folder in FOLDERS.values():
+        (BUNDLE / folder).mkdir(exist_ok=True)
         for old in (BUNDLE / folder).glob("*.yaml"):
             old.unlink()
     for rel, body in files.items():

@@ -66,5 +66,5 @@ include = ["wafmap*"]
 
 [tool.setuptools.package-data]
 "wafmap.config" = ["*.json"]
-"wafmap.plugins" = ["attacks/*.yaml", "detection/*.yaml", "hub-snapshot.json", "LICENSE"]
+"wafmap.plugins" = ["attacks/*.yaml", "detection/*.yaml", "evasion/*.yaml", "hub-snapshot.json", "LICENSE"]
 "wafmap" = ["static/brand/*"]
