@@ -630,7 +630,7 @@ class _FlakySite:
 
         if what == "drop":
             raise requests.ConnectionError("Connection reset by peer")
-        return _Answer(what)
+        return what if isinstance(what, _Answer) else _Answer(what)
 
     def get(self, url, params=None, timeout=5, headers=None):
         if (params or {}).get("q") == signature_tests.BASELINE_VALUE:
@@ -658,7 +658,7 @@ def test_a_drop_while_the_site_still_answers_is_a_possible_block_left_out_of_con
     run = signature_tests.run_signature_test("https://site.test/", _plugins(4), site)
     assert [row["basis"] for row in run["rows"]] == ["status", "dropped", "dropped", "status"]
     assert all(row["status"] == "BLOCKED" for row in run["rows"]) and run["stopped"] is None
-    assert site.normal_calls == 3  # the first normal request, then one after each drop
+    assert site.normal_calls == 4  # the first normal request, one after each drop, one after the last block
     summary = signature_tests.summarize(run["rows"], run["planned"])
     # 1.0's fields keep their meaning: drops count as blocked there.
     assert (summary["blocked"], summary["blocked_pct"], summary["coverage"]) == (4, 100.0, "HIGH")
@@ -754,3 +754,59 @@ def test_an_export_from_1_0_0_is_rendered_without_made_up_confirmed_figures():
                               "baseline": {"status_code": 200}, "results": []})
     assert "0 confirmed" not in out
     assert "comes from wafmap 1.0.0" in out
+
+
+def test_a_client_refused_mid_run_is_not_counted_as_blocked():
+    # Two payloads get through, then the site refuses everything from this client, harmless or not.
+    site = _FlakySite([200, 200, 403], normal=[200, 403])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(15), site)
+    check_after = signature_tests.RECHECK_AFTER_BLOCKED
+    assert [row["status"] for row in run["rows"]] == ["PASSED"] * 2 + ["ERROR"] * check_after
+    assert all(row["basis"] is None and row["http_code"] == 403 for row in run["rows"][2:])
+    assert "refused wafmap's normal request too" in run["rows"][-1]["reason"]
+    assert run["stopped"].startswith("Stopped early: the site now refuses wafmap's normal request too (HTTP 403)")
+    assert f"Sent {2 + check_after} of 15 payloads" in run["stopped"]
+    assert site.normal_calls == 2  # at the start, and after the blocks in a row
+    summary = signature_tests.summarize(run["rows"], run["planned"])
+    assert (summary["blocked"], summary["confirmed_blocked"], summary["errors"]) == (0, 0, check_after)
+    assert summary["passed"] == 2 and summary["usable"] == 2
+
+
+def test_blocks_stay_blocked_while_the_normal_request_is_still_answered():
+    site = _FlakySite([403], normal=[200])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(25), site)
+    assert all(row["status"] == "BLOCKED" and row["basis"] == "status" for row in run["rows"])
+    assert len(run["rows"]) == 25 and run["stopped"] is None
+    assert site.normal_calls == 4  # the start, after 10 and 20 blocks in a row, and after the last payload
+
+
+def test_a_client_refused_near_the_end_is_caught_after_the_last_payload():
+    site = _FlakySite([200, 403, 403], normal=[200, 403])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(3), site)
+    assert [row["status"] for row in run["rows"]] == ["PASSED", "ERROR", "ERROR"]
+    assert run["stopped"].startswith("After the last payload, the site refused wafmap's normal request too (HTTP 403)")
+    assert "The last 2 blocked results" in run["stopped"]
+
+
+def test_a_payload_that_gets_through_shows_the_client_is_not_refused():
+    # Nine blocks, one through, nine blocks: never ten in a row, so only the check after the last payload.
+    site = _FlakySite([403] * 9 + [200] + [403] * 9, normal=[200])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(19), site)
+    assert [row["status"] for row in run["rows"]].count("BLOCKED") == 18 and run["stopped"] is None
+    assert site.normal_calls == 2
+
+
+def test_a_rate_limited_client_check_is_waited_out_and_sent_again(monkeypatch):
+    monkeypatch.setattr(signature_tests, "_sleep", lambda seconds: None)
+    site = _FlakySite([403], normal=[200, _Answer(429, {"Retry-After": "1"}), 200])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(3), site)
+    assert all(row["status"] == "BLOCKED" for row in run["rows"]) and run["stopped"] is None
+    assert run["waits"] == 1 and site.normal_calls == 3
+
+
+def test_a_client_check_still_rate_limited_or_unanswered_counts_as_refused():
+    for after, what in ((_Answer(429), "HTTP 429"), ("drop", "no answer")):
+        site = _FlakySite([403], normal=[200, after])
+        run = signature_tests.run_signature_test("https://site.test/", _plugins(2), site)
+        assert [row["status"] for row in run["rows"]] == ["ERROR", "ERROR"]
+        assert f"({what})" in run["stopped"]

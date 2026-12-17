@@ -102,7 +102,8 @@ def test_over_the_limit_sends_nothing_more(run_cli):
     assert "more than the limit of 3" in out and "raise the limit to" in out
     assert "Evasion may need up to" in out and "--max-evasion-requests" in out  # said before the run
     assert out.index("Evasion may need up to") < out.index("more than the limit of 3")
-    assert len(server.seen) - before == 2  # the signature run's normal request and its one payload
+    # The signature run's normal request, its one payload, and the normal request again after that block.
+    assert len(server.seen) - before == 3
 
 
 def test_no_limit_warning_when_it_fits(run_cli):

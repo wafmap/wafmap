@@ -27,9 +27,11 @@ Each payload then gets one verdict:
 | **Got through** | Any other answer: the perimeter didn't refuse it | — |
 | **Reached app** | Got through, and the response contains an error the plugin names (for example a SQL error), so the payload reached the application | — |
 | **Rate limited** | HTTP 429 that isn't a block page. With a short `Retry-After`, wafmap waits and sends the payload again | — |
-| **No answer** | A timeout, a proxy failure, a redirect to another site, or a dropped connection whose normal request also failed | — |
+| **No answer** | A timeout, a proxy failure, a redirect to another site, a dropped connection whose normal request also failed, or a refusal while the site was refusing wafmap's normal request too (the client check below) | — |
 
 A dropped connection is weaker evidence than a block page: some WAFs and IPSes block this way, but a site that is struggling drops connections too. That is why wafmap re-checks the site after every drop. If the normal request fails as well, or gets a server error (5xx) that the first normal request didn't, the site has stopped responding, and after three such payloads in a row the run stops instead of counting the outage as blocks.
+
+**The client check.** After many attack payloads some WAFs refuse the client as a whole, by IP or session. Every later payload would then look blocked, whatever it carried. After ten confirmed blocks in a row, and once more after the last payload, wafmap sends its normal request again. If the site refuses that too, the blocks since the last good answer say nothing about their payloads: they are reported as errors and left out of coverage, and the run stops. Try again later, with `--delay` between payloads. While the site keeps answering the normal request, blocks keep their verdict.
 
 ### Coverage
 

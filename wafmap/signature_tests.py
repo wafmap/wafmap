@@ -28,6 +28,13 @@ sends each payload and classifies the response:
   stops.
 - ERROR: a timeout, a request that could not be sent, or a 5xx.
 
+The client check: after many attack payloads some WAFs refuse the client as a
+whole, by IP or session, and every later payload would then look blocked. After
+RECHECK_AFTER_BLOCKED confirmed blocks in a row, and once more after the last
+payload, the normal request is sent again. If the site refuses that too, the
+blocks since the last good answer say nothing about their payloads: they become
+ERROR and the run stops.
+
 Placement: a payload that goes in a query parameter (most of them) can also be
 sent in a form body, a JSON body, a cookie and the Referer header, each as its
 own row. Each extra placement gets its own normal request first: a placement
@@ -67,6 +74,7 @@ DEFAULT_PARAM = "q"
 BASELINE_VALUE = "wafmap"
 STOP_AFTER_RATE_LIMITED = 3
 STOP_AFTER_SITE_DOWN = 3  # Drops in a row whose normal request failed too: the site is down, stop.
+RECHECK_AFTER_BLOCKED = 10  # Confirmed blocks in a row before the normal request is sent again.
 MAX_RETRY_WAIT = 30      # Longest Retry-After wafmap waits out before sending a payload again.
 RETRIES_PER_PAYLOAD = 2  # How often one payload is sent again after a 429.
 MAX_DELAY = 10           # Longest pause allowed between payloads (--delay).
@@ -363,6 +371,49 @@ def recheck_site(session, url: str, placement: str, timeout: int, normal_status:
     if 500 <= resp.status_code < 600 and not (normal_status and 500 <= normal_status < 600):
         return f"no response, and the normal request sent after it got HTTP {resp.status_code}"
     return None
+
+
+CHECK_STOPPED = "stopped"  # client_refused(): should_stop() became true while waiting out a 429.
+
+
+def client_refused(session, url: str, timeout: int, result: dict, match_block=None,
+                   on_wait: Optional[Callable[[float], None]] = None,
+                   should_stop: Optional[Callable[[], bool]] = None) -> Optional[str]:
+    """
+    Send the normal request again, to tell a WAF that blocks payloads from one that now refuses
+    this client whatever it sends. None when the site still answers it; else what it got instead
+    ("HTTP 403", "Cloudflare block page", "no answer"). A 429 is waited out and sent again by the
+    one rule for 429s (wait_out_rate_limit); still limited, it counts as refused. CHECK_STOPPED
+    if should_stop() became true during such a wait.
+    """
+    match_block = match_block or match_block_page
+    retries = 0
+    while True:
+        try:
+            resp = session.get(url, params={DEFAULT_PARAM: BASELINE_VALUE}, timeout=timeout)
+        except requests.RequestException:
+            return "no answer"
+        block = match_block(_as_fetch_result(resp))
+        if block:
+            return f"{block[0]} block page"
+        if resp.status_code == 429:
+            action, _ = wait_out_rate_limit(resp, retries, result, on_wait, should_stop)
+            if action == WAIT_STOPPED:
+                return CHECK_STOPPED
+            if action == WAITED:
+                retries += 1
+                continue
+            return "HTTP 429"
+        if resp.status_code in BLOCK_STATUSES:
+            return f"HTTP {resp.status_code}"
+        return None
+
+
+def _not_the_payload(rows: List[dict]) -> None:
+    """Blocks answered while the site was refusing the client: errors, since they say nothing about the payload."""
+    for row in rows:
+        row.update(status=ERROR, basis=None,
+                   reason=f"{row['reason']}, but the site then refused wafmap's normal request too")
 
 
 def baseline_request(session, url: str, timeout: int, hosts: Optional[Set[str]] = None) -> dict:
@@ -667,7 +718,11 @@ def _send_payloads(session, url, plugins, timeout, placements, baseline, result,
 
     in_a_row = 0
     down_in_a_row = 0
+    since_check: List[dict] = []  # confirmed blocks since the site last answered something else
     match_block = block_page_matcher()
+
+    def refused_now() -> Optional[str]:
+        return client_refused(session, url, timeout, result, match_block, on_wait, should_stop)
     for plugin, payload, placement in [(payload_plugin(pl, pa), pa, where) for pl in plugins
                                        for pa in pl.get("payloads") or []
                                        for where in placements_for(payload_plugin(pl, pa), placements)]:
@@ -720,6 +775,35 @@ def _send_payloads(session, url, plugins, timeout, placements, baseline, result,
                                  f"HTTP 429. Sent {len(result['rows'])} of {planned} payloads. "
                                  + RATE_LIMIT_HINT)
             return result
+        # A payload that got through, or a drop whose normal request was answered, shows the client
+        # isn't refused. Errors and 429s show nothing either way.
+        if verdict["status"] == BLOCKED and not verdict.get("dropped"):
+            since_check.append(result["rows"][-1])
+        elif verdict["status"] == PASSED or verdict.get("dropped"):
+            since_check = []
+        if len(since_check) >= RECHECK_AFTER_BLOCKED:
+            refused = refused_now()
+            if refused == CHECK_STOPPED:
+                return stopped_by_user()
+            if refused:
+                _not_the_payload(since_check)
+                result["stopped"] = (f"Stopped early: the site now refuses wafmap's normal request too ({refused}), "
+                                     "probably because of the payloads sent before it. The last "
+                                     f"{len(since_check)} blocked results can't be told from that, so they are "
+                                     f"errors. Sent {len(result['rows'])} of {planned} payloads. "
+                                     "Try again later, with a delay between payloads.")
+                return result
+            since_check = []
+    # Blocks since the last check, at the end of the run: one more check, so a client refused near
+    # the end isn't reported as a WAF that blocked.
+    if since_check:
+        refused = refused_now()
+        if refused and refused != CHECK_STOPPED:
+            _not_the_payload(since_check)
+            one = len(since_check) == 1
+            result["stopped"] = (f"After the last payload, the site refused wafmap's normal request too ({refused}). "
+                                 f"The last {'blocked result' if one else f'{len(since_check)} blocked results'} "
+                                 f"can't be told from that, so {'it is an error' if one else 'they are errors'}.")
     return result
 
 
