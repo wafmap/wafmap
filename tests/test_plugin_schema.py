@@ -174,7 +174,7 @@ def test_validate_reports_files_the_engine_would_not_load(tmp_path):
 def test_validate_bundled_plugins_pass(monkeypatch):
     from wafmap import plugins as loader
 
-    # The bundled technique plugins need 1.4.0, the version they ship in (the package says 1.3.0 until then).
+    # The bundled technique plugins need 1.4.0, whatever version the package under test reports.
     monkeypatch.setattr(loader, "_engine_version", lambda: "1.4.0")
     result = CliRunner().invoke(_cli(), ["plugins", "validate", BUNDLED])
     assert result.exit_code == 0, result.output

@@ -52,7 +52,7 @@ def site(tmp_path, monkeypatch):
     s.root.mkdir()
     monkeypatch.setattr(updates, "UPDATE_KEYS", [s.public])
     monkeypatch.setattr(updates, "MIN_INDEX_SEQUENCE", 0)
-    # The package still says 1.3.0 until the release; technique plugins need 1.4.0.
+    # Technique plugins need 1.4.0, whatever version the package under test reports.
     monkeypatch.setattr(wafmap, "__version__", "1.4.0")
     monkeypatch.setattr(plugin_loader, "_engine_version", lambda: "1.4.0")
     return s

@@ -41,8 +41,8 @@ ATTACK = {"name": "LOCAL_ATTACK", "payloads": [{"id": "one", "payload": "' OR 1=
 
 @pytest.fixture(autouse=True)
 def _engine_is_1_4(monkeypatch):
-    """The example plugins need wafmap 1.4.0, the version these plugins ship in (the package still says
-    1.3.0 until the release)."""
+    """The example plugins need wafmap 1.4.0, the version technique plugins first shipped in, whatever
+    version the package under test reports."""
     monkeypatch.setattr(loader, "_engine_version", lambda: "1.4.0")
 
 
