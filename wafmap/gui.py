@@ -32,7 +32,7 @@ from .discovery import (
 )
 from .rate_limiter import MAX_RPS, MAX_RUNTIME_SECONDS, RATE_LIMIT_USER_AGENT, test_rate_limiter
 from .request_options import RequestOptionError, RequestOptions, build as build_request_options
-from .report import now_timestamp, render_html_report
+from .report import json_document, now_timestamp, render_html_report
 from . import signature_tests as sigtest
 from . import evasion
 from . import WEBSITE_URL, __version__, user_agent as wafmap_user_agent
@@ -1717,7 +1717,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
         if fmt == "html":
             body, mimetype = render_html_report(export), "text/html"
         else:
-            body, mimetype = json.dumps({"wafmap_version": __version__, **export}, indent=2), "application/json"
+            body, mimetype = json.dumps(json_document(export), indent=2), "application/json"
         name = report_filename(export, fmt)
         return Response(body, mimetype=mimetype, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 

@@ -81,13 +81,24 @@ def _cafile(verify) -> Optional[str]:
         return None
 
 
-def _tls_context(cafile: Optional[str]) -> ssl.SSLContext:
+def tls_settings() -> ssl.SSLContext:
     """
-    The TLS settings urllib3 gives the run's other requests, with certificate and host name checks
-    always on. Built by urllib3's own function, not copied, so the two can't drift apart;
-    tests/test_exact_send_tls.py compares the hello each path really sends.
+    The TLS settings urllib3 gives a connection, ALPN included: everything that shapes the TLS
+    client hello. Built by urllib3's own function, not copied, so the two can't drift apart;
+    tests/test_exact_send_tls.py compares the hello each path really sends. No CA certificates are
+    loaded here (they don't change the hello): `_tls_context` adds them for a real connection.
     """
     context = create_urllib3_context()
+    try:
+        context.set_alpn_protocols(ALPN_PROTOCOLS)  # urllib3 sets it when it wraps the socket
+    except NotImplementedError:  # pragma: no cover - a TLS library without ALPN; urllib3 skips it too
+        pass
+    return context
+
+
+def _tls_context(cafile: Optional[str]) -> ssl.SSLContext:
+    """`tls_settings()` for a real connection: certificate and host name checks always on."""
+    context = tls_settings()
     context.verify_mode = ssl.CERT_REQUIRED
     context.check_hostname = True  # urllib3 1.26 leaves it off and checks the name itself
     if cafile and os.path.isdir(cafile):  # requests accepts a folder of CA certificates too
@@ -96,10 +107,6 @@ def _tls_context(cafile: Optional[str]) -> ssl.SSLContext:
         context.load_verify_locations(cafile=cafile)
     else:
         context.load_default_certs()
-    try:
-        context.set_alpn_protocols(ALPN_PROTOCOLS)  # urllib3 sets it when it wraps the socket
-    except NotImplementedError:  # pragma: no cover - a TLS library without ALPN; urllib3 skips it too
-        pass
     return context
 
 

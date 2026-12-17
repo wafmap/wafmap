@@ -10,7 +10,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from . import WEBSITE_URL, __version__
+from . import WEBSITE_URL, __version__, tls_fingerprint
 from .discovery import vendor_label
 
 _STYLE = """
@@ -225,9 +225,55 @@ def _note(text: str, bad: bool = False) -> str:
     return f'<div class="note{" bad" if bad else ""}">{_INFO_ICON}<span>{text}</span></div>'
 
 
+def _report_urls(data: dict) -> Iterable[Any]:
+    """Every URL a report names, the one requests really went to first."""
+    yield data.get("final_url")
+    summary = data.get("summary")
+    if isinstance(summary, dict):
+        yield summary.get("tested_url")
+    yield data.get("target")
+    results = data.get("results")
+    for item in results if isinstance(results, list) else []:  # discover -i FILE: one entry per site
+        if isinstance(item, dict):
+            yield item.get("final_url")
+            yield item.get("target")
+
+
+def client_ja4(data: dict) -> Optional[str]:
+    """
+    The JA4 of the TLS client hello this wafmap sends (tls_fingerprint), for a report's first https
+    URL: what the site's WAF logged for the run. None for a plain http target. A value already in
+    `data` is kept, so a result that carries one is reported as it was.
+    """
+    stored = data.get("client_ja4")
+    if isinstance(stored, str) and stored:
+        return stored
+    for url in _report_urls(data):
+        value = tls_fingerprint.client_ja4(url) if url else None
+        if value:
+            return value
+    return None
+
+
+def json_document(data: Dict[str, Any]) -> Dict[str, Any]:
+    """A JSON report as a dict: `wafmap_version` first, the result, then `client_ja4` when there is one."""
+    document = {"wafmap_version": __version__, **data}
+    fingerprint = client_ja4(data)
+    if fingerprint:
+        document["client_ja4"] = fingerprint
+    return document
+
+
 def _request_option_facts(data: dict) -> list:
-    """Extra headers, cookies and proxy a run used: names and the proxy's address only, never values."""
+    """How the run looked to the site beyond its User-Agent: wafmap's TLS fingerprint, then the extra
+    headers, cookies and proxy it used (names and the proxy's address only, never values)."""
     facts = []
+    fingerprint = client_ja4(data)
+    if fingerprint:
+        note = " (JA4)"
+        if data.get("proxy"):
+            note = " (JA4; a proxy that opens its own TLS connection shows the site its own)"
+        facts.append(("TLS fingerprint", f'<span class="mono">{_e(fingerprint)}</span>{note}'))
     for key, label in (("extra_headers", "Extra headers"), ("cookies", "Cookies")):
         names = data.get(key)
         if isinstance(names, list) and names:
@@ -806,4 +852,4 @@ def _generate_rate_limit_html(data: Dict[str, Any]) -> str:
 
 def generate_json_report(data: Dict[str, Any], output_path: str) -> None:
     """Write a JSON report. `wafmap_version` (first key) says which wafmap wrote it."""
-    Path(output_path).write_text(json.dumps({"wafmap_version": __version__, **data}, indent=2), encoding="utf-8")
+    Path(output_path).write_text(json.dumps(json_document(data), indent=2), encoding="utf-8")
