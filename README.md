@@ -181,7 +181,7 @@ wafmap signatures https://example.com --evasion --techniques encoding --placemen
 - **Uncertain answers aren't counted.** A variant whose connection was dropped is shown as **possibly held** and left out of the headline; one the site answered with another status than its harmless request (a redirect, or 400 where it got 404) is an error.
 - **wafmap checks that it isn't blocked itself.** After many attack payloads some WAFs block the client outright, which would make every variant look held. wafmap sends its normal request again before the first variant, after every 10 held in a row and once more at the end, and turns those held results into errors if the site refuses it.
 
-In the web interface, tick **Evasion** under Signature gaps. Techniques are plugins too: see [Technique plugin](#technique-plugin).
+In the web interface, tick **Evasion** when you set up the Signature gaps test. Techniques are plugins too: see [Technique plugin](#technique-plugin).
 
 ### Updating plugins
 
@@ -237,7 +237,7 @@ The [methodology note](https://github.com/wafmap/wafmap/blob/main/docs/METHODOLO
 wafmap-gui
 ```
 
-It opens in your browser at `http://127.0.0.1:8000` (or the next free port, up to 8050; pick one with `--port`) and runs the same three commands. The address it opens and prints ends in `?token=…`: that access token is the login, so other programs on your computer can't use the web interface. It changes each time wafmap-gui starts. If you open the page later, use the address printed in the terminal. `--no-token` turns the token off. Long runs show their progress and can be stopped, and every result can be saved as HTML or JSON. It only listens on your own machine. The terminal prints its address and any errors or warnings; add `-v` to log every request. Signature and rate-limit runs need the authorisation box ticked each time; start it with `wafmap-gui --yes` to keep those boxes ticked between runs (the same as `-y` on the command line).
+It opens in your browser at `http://127.0.0.1:8000` (or the next free port, up to 8050; pick one with `--port`) and runs the same three commands as three checks on one site: you enter the site once, and Discover runs first. The address it opens and prints ends in `?token=…`: that access token is the login, so other programs on your computer can't use the web interface. It changes each time wafmap-gui starts. If you open the page later, use the address printed in the terminal. `--no-token` turns the token off. Long runs show their progress and can be stopped, and every result can be saved as HTML or JSON. It only listens on your own machine. The terminal prints its address and any errors or warnings; add `-v` to log every request. Before a signature or rate-limit run it shows what will be sent and asks you to tick the authorisation box; start it with `wafmap-gui --yes` to have that box already ticked (the same as `-y` on the command line).
 
 ## Writing plugins
 

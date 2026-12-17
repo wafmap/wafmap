@@ -239,7 +239,7 @@ def test_gui_rate_limit_requires_confirmation_and_caps_window(monkeypatch):
     assert too_long.status_code == 400
     assert "between 1 and 60 seconds" in too_long.get_json()["error"]
     assert calls == []
-    assert b'id="rate-confirm"' in page and b'max="60"' in page
+    assert b'id="rate-review"' in page and b'id="confirm-box" data-consent' in page and b'max="60"' in page
 
 
 def test_gui_rate_limit_caps_rps_and_has_no_user_agent_field(monkeypatch):
@@ -280,7 +280,9 @@ def test_gui_signature_test_reports_blocked_normal_request(monkeypatch):
 
 def test_gui_page_has_signature_confirmation_box():
     page = create_app().test_client().get("/").get_data(as_text=True)
-    assert 'id="test-confirm"' in page
+    # One confirm step for both active tests: nothing is sent until its box is ticked.
+    assert '<dialog id="confirm"' in page and 'id="confirm-box" data-consent' in page
+    assert 'id="confirm-yes" value="yes" disabled' in page and "confirmed: true" in page
 
 
 def test_gui_rate_limit_reports_refused_first_request(monkeypatch):
@@ -628,11 +630,11 @@ def test_gui_page_has_stop_progress_and_save_controls():
     assert 'data-save="html"' in page and 'id="test-count">every attack payload<' in page
 
 
-def test_gui_page_resets_forms_without_a_progress_bar():
-    # Discover has no progress bar; the shared cleanup must not fail on it and leave "Running…".
+def test_gui_page_discover_has_its_own_progress_and_failure_views():
+    # Discover is one request, not a background run: it has no measured bar and no Stop.
     page = create_app().test_client().get("/").get_data(as_text=True)
-    assert 'id="discover-meter"' not in page
-    assert "if (meter) meter.hidden = true;" in page
+    assert 'id="discover-meter"' not in page and 'data-stop="discover"' not in page
+    assert '<div class="meter unknown">' in page and 'data-again="discover">Try again<' in page
 
 
 @pytest.mark.parametrize("delay", ["abc", -1, 11, True])
@@ -697,7 +699,7 @@ def test_every_default_user_agent_carries_the_version():
     assert gui.resolve_user_agent("my-scanner") == "my-scanner"
     assert rate_limiter._identifying_user_agent() == own
     page = create_app().test_client().get("/").get_data(as_text=True)
-    assert page.count(f'placeholder="{own}, random or your own"') == 2
+    assert page.count(f'placeholder="{own}, random or your own"') == 1  # one set of request options
     assert "{{GUI_USER_AGENT}}" not in page
 
 
@@ -705,11 +707,19 @@ def test_gui_page_keeps_results_inside_a_phone_screen_and_findings_first():
     page = create_app().test_client().get("/").get_data(as_text=True)
     # A wide results table scrolls or becomes cards instead of widening the page.
     assert "grid-template-columns: minmax(0, 1fr)" in page and "table.cards" in page
-    # Authorisation sits under the URL bar and greys out Run until ticked.
-    assert page.index('id="test-confirm"') < page.index('id="test-cats"')
-    assert "data-consent" in page and ".run.locked" in page
-    # Payloads that got through are listed first.
-    assert "PASSED: 0" in page
+    # Send stays grey until the authorisation box in the confirm step is ticked.
+    assert "data-consent" in page and ".run:disabled, .run.locked" in page
+    # Payloads that got through are listed first, and so are the categories with gaps.
+    assert "PASSED: 0" in page and "b.c.through - a.c.through" in page
+
+
+def test_gui_page_asks_for_one_site_and_shares_it_between_the_checks():
+    page = create_app().test_client().get("/").get_data(as_text=True)
+    assert page.count('autocomplete="url"') == 1 and 'id="site-url"' in page
+    for name in ("discover", "test", "rate"):
+        assert f'id="nav-{name}" data-view="{name}"' in page and f'id="{name}-view"' in page
+    # One set of request options, not one per check.
+    assert page.count('id="req-headers"') == 1 and "REQUEST_FIELDS" not in page
 
 
 def test_gui_logs_each_request_only_with_verbose():

@@ -231,9 +231,8 @@ def test_cli_refuses_bad_options_before_sending_anything(site):
 
 def test_web_ui_has_the_fields_and_checks_them(site):
     page = page_html()
-    for prefix in ("discover", "test", "rate"):
-        for field in ("headers", "cookie", "proxy"):
-            assert f'id="{prefix}-{field}"' in page
+    for field in ("headers", "cookie", "proxy"):  # one set, shared by the three checks
+        assert page.count(f'id="req-{field}"') == 1
     assert "{{REQUEST_FIELDS" not in page
 
     url, seen = site

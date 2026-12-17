@@ -57,385 +57,522 @@ HTML_PAGE = r"""<!doctype html>
     :root {
       /* Brand: navy base, white text, mint accent for interactive elements. */
       --ink: #080F26;
+      --side: #0a1330;
       --plate: #0f1937;
       --plate-2: #142143;
       --line: #243156;
       --line-strong: #34426a;
       --text: #eef2f8;
-      --muted: #9aa5c0;
-      --faint: #7d88a8;
+      --muted: #c3cbe0;
+      --faint: #93a0c0;
       --signal: #00DABC;
       --signal-hover: #3ee5cd;
       --on-signal: #080F26;
       /* Result colours: never teal or mint, so the brand never reads as a verdict. */
-      --defense: #8fb0ff;
-      --through: #e57a62;
-      --unknown: #9aa5c0;
-      --idle: #3a4566;
+      --defense: #a9b9ff;
+      --through: #f0795e;
+      --unknown: #c3cbe0;
+      --idle: #5e6b8f;
       --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", "Helvetica Neue", Arial, sans-serif;
       --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
     }
     * { box-sizing: border-box; }
-    html { background: var(--ink); scrollbar-gutter: stable; }  /* tabs don't shift when a scrollbar comes and goes */
-    body {
-      margin: 0;
-      color: var(--text);
-      font: 15px/1.5 var(--sans);
-      -webkit-font-smoothing: antialiased;
-    }
-    .page { max-width: 1080px; margin: 0 auto; padding: 28px 24px 64px; }
+    [hidden] { display: none !important; }
+    html { background: var(--ink); }
+    body { margin: 0; color: var(--text); font: 15px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
+    a { color: var(--signal); text-underline-offset: 3px; }
+    a:hover { color: var(--signal-hover); }
+    :focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+    h1:focus { outline: none; }
+    .mono { font-family: var(--mono); }
+    .muted { color: var(--muted); }
 
-    /* Masthead */
-    .masthead {
-      display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
-      gap: 16px 32px; padding-bottom: 0; border-bottom: 1px solid var(--line);
+    /* Shell: the checks down the side, one site across the top. */
+    .app { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100vh; }
+    .side { display: flex; flex-direction: column; gap: 4px; padding: 20px 12px 16px; background: var(--side); border-right: 1px solid var(--line); }
+    .logo { margin: 0 0 18px 2px; line-height: 0; }
+    .logo img { display: block; height: 34px; width: auto; }
+    .side-label { padding: 0 12px 6px; color: var(--faint); font-size: .8rem; }
+    .nav {
+      appearance: none; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer;
+      display: flex; gap: 12px; align-items: flex-start; padding: 10px 12px; border-radius: 8px;
     }
-    .brand { padding-bottom: 12px; }
-    .logo { margin: 0 0 0 -10px; line-height: 0; }
-    .logo img { display: block; height: 56px; width: auto; }
-    .tagline { margin: 2px 0 0; color: var(--muted); font-size: .92rem; }
-    .tabs { display: flex; gap: 4px; }
-    .tab {
-      appearance: none; border: 0; background: none; color: var(--muted);
-      font: 500 .95rem var(--sans); padding: 10px 14px 13px; cursor: pointer;
-      border-bottom: 2px solid transparent; margin-bottom: -1px;
-    }
-    .tab:hover { color: var(--text); }
-    .tab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--signal); }
+    .nav svg { flex: none; margin-top: 3px; stroke: var(--faint); }
+    .nav b { display: block; font-weight: 600; }
+    .nav small { display: block; color: var(--muted); font-size: .8rem; }
+    .nav:hover { background: var(--plate); }
+    .nav[aria-current="page"] { background: var(--plate-2); }
+    .nav[aria-current="page"] svg { stroke: var(--signal); }
+    .foot { margin: auto 12px 0; padding-top: 14px; border-top: 1px solid var(--line); display: grid; gap: 2px; color: var(--faint); font-size: .8rem; }
+    .foot a { color: var(--muted); }
+    .foot a:hover { color: var(--text); }
+    main { min-width: 0; display: flex; flex-direction: column; }
+    .sitebar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 12px 40px; border-bottom: 1px solid var(--line); }
+    .sitebar .label, .sitebar .said { color: var(--faint); font-size: .8rem; }
+    .sitebar b { font: 400 1rem var(--mono); overflow-wrap: anywhere; }
+    .sitebar .push { margin-left: auto; display: flex; flex-wrap: wrap; gap: 4px 16px; }
+    .link { appearance: none; border: 0; background: none; padding: 0; color: var(--signal); font: inherit; font-size: .87rem; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+    .link:hover { color: var(--signal-hover); }
+    .view { padding: 32px 40px 56px; }
+    .view > [data-part] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+    h1 { margin: 0; font-size: 1.75rem; line-height: 1.2; font-weight: 650; letter-spacing: -.01em; }
+    h2 { margin: 0 0 10px; font-size: 1rem; font-weight: 650; }
+    h3 { margin: 0; font-size: .87rem; font-weight: 600; }
+    .lede { margin: 8px 0 0; color: var(--muted); max-width: 62ch; }
+    .sub { margin: 6px 0 0; color: var(--muted); font-size: .87rem; max-width: 70ch; }
+    .sub:empty { display: none; }
 
-    /* Command bar */
-    .pane { padding-top: 28px; }
-    .pane[hidden] { display: none; }
-    .intro { margin: 0 0 14px; color: var(--muted); max-width: 70ch; }
-    form.command { display: grid; gap: 14px; }
-    .bar {
-      display: flex; align-items: stretch; background: var(--plate);
-      border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+    /* Buttons and fields */
+    .run, .btn {
+      appearance: none; display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 0 16px;
+      border-radius: 8px; font: 600 .95rem var(--sans); cursor: pointer; white-space: nowrap; text-decoration: none;
     }
-    .bar:focus-within { border-color: var(--signal); }
-    .bar input {
-      flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text);
-      font: 1.05rem var(--mono); padding: 15px 16px; outline: none;
-    }
-    .bar input::placeholder { color: var(--faint); }
-    .run {
-      appearance: none; border: 0; cursor: pointer; background: var(--signal); color: var(--on-signal);
-      font: 600 .95rem var(--sans); padding: 0 22px; white-space: nowrap;
-    }
-    .run:hover { background: var(--signal-hover); }
-    .run:disabled { cursor: progress; background: #0b5f58; color: #c9f5ee; }
-    .run.stop { background: var(--plate-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line); }
-    .run.stop:hover { box-shadow: inset 0 0 0 1px var(--signal); }
-    .run.locked, .run.locked:hover { background: var(--plate-2); color: var(--faint); box-shadow: inset 0 0 0 1px var(--line); cursor: not-allowed; }
-    .meter { height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
-    .meter i { display: block; height: 100%; width: 0; background: var(--signal); transition: width .35s linear; }
-    .save { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; color: var(--muted); font-size: .82rem; }
-    .save span { margin-right: 4px; }
-    .options { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: flex-end; }
+    .run { border: 0; background: var(--signal); color: var(--on-signal); }
+    .run:hover { background: var(--signal-hover); color: var(--on-signal); }
+    .run:disabled, .run.locked { background: var(--plate-2); color: var(--faint); box-shadow: inset 0 0 0 1px var(--line); cursor: not-allowed; }
+    .btn { border: 1px solid var(--line-strong); background: transparent; color: var(--text); }
+    .btn:hover { border-color: var(--signal); color: var(--text); }
+    .btn:disabled { color: var(--faint); cursor: progress; }
+    .btn.small { min-height: 34px; padding: 0 12px; font-size: .87rem; }
     .field { display: grid; gap: 5px; }
-    .field label, .field .label { color: var(--muted); font-size: .8rem; }
-    .field input, .field select {
-      background: var(--plate); color: var(--text); border: 1px solid var(--line);
-      border-radius: 7px; padding: 7px 9px; font: .9rem var(--sans); outline: none;
+    .field label, .field .label { font-size: .87rem; font-weight: 600; }
+    .field .hint { color: var(--muted); font-size: .8rem; }
+    .field input, .field select, .field textarea, .big-input {
+      background: var(--plate); color: var(--text); border: 1px solid var(--line-strong); border-radius: 8px;
+      padding: 8px 10px; font: .9rem var(--sans); outline: none; max-width: 100%;
     }
-    .field textarea {
-      background: var(--plate); color: var(--text); border: 1px solid var(--line); border-radius: 7px;
-      padding: 7px 9px; font: .85rem var(--mono); outline: none; resize: vertical; width: 100%; min-height: 2.6em;
-    }
-    .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--signal); }
+    .field textarea { font: .85rem var(--mono); resize: vertical; width: 100%; min-height: 2.8em; }
+    .field input:focus, .field select:focus, .field textarea:focus, .big-input:focus { border-color: var(--signal); }
+    .field.w-num input { width: 110px; }
     .field.w-wide { flex: 1 1 100%; }
-    .field .hint { color: var(--muted); font-size: .75rem; }
-    .field.w-ua input { width: 260px; }
-    .field.w-agent input { width: 420px; }  /* room for wafmap's own User-Agent in the placeholder */
-    .field.w-num input { width: 92px; }
-    .check { display: flex; gap: 9px; align-items: flex-start; cursor: pointer; padding: 6px 0; }
-    .check input { accent-color: var(--signal); width: 16px; height: 16px; margin: 2px 0 0; }
-    .check small { display: block; color: var(--muted); font-size: .8rem; }
-    .check.consent { padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #0b1430; }
-    .check.consent b { font-weight: 600; }
-    .evasion { border: 1px solid var(--line); border-radius: 8px; padding: 4px 12px 10px; }
-    .evasion > .check b { font-weight: 600; }
-    .evasion .options { margin-top: 8px; }
-    .caution { color: var(--muted); font-size: .84rem; margin: 0; }
-    .caution b { color: var(--text); font-weight: 600; }
+    .options { display: flex; flex-wrap: wrap; gap: 14px 20px; align-items: flex-end; }
+    .check { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+    .check input { accent-color: var(--signal); width: 17px; height: 17px; margin: 3px 0 0; flex: none; }
+    .check b { font-weight: 600; }
+    .check small { display: block; color: var(--muted); font-size: .84rem; }
     .cats { display: flex; flex-wrap: wrap; gap: 6px; }
     .cat { position: relative; }
     .cat input { position: absolute; opacity: 0; inset: 0; cursor: pointer; }
-    .cat span {
-      display: inline-block; border: 1px solid var(--line); border-radius: 6px;
-      padding: 4px 10px; font: .84rem var(--sans); color: var(--muted);
-    }
-    .cat em { font-style: normal; color: var(--faint); margin-left: 3px; }
-    .cat input:checked + span { border-color: var(--signal); color: var(--text); background: #0a2f3a; }
+    .cat span { display: inline-block; border: 1px solid var(--line-strong); border-radius: 6px; padding: 4px 10px; font-size: .84rem; color: var(--muted); }
+    .cat em { font-style: normal; color: var(--faint); margin-left: 4px; }
+    .cat input:checked + span { border-color: var(--signal); color: var(--text); background: var(--plate-2); }
     .cat input:focus-visible + span { outline: 2px solid var(--signal); outline-offset: 2px; }
-    details.more summary { cursor: pointer; color: var(--muted); font-size: .85rem; }
-    details.more[open] summary { margin-bottom: 10px; }
+    details.more summary { cursor: pointer; color: var(--muted); font-size: .87rem; }
+    details.more[open] > summary { margin-bottom: 12px; }
+    .none { color: var(--faint); font-size: .9rem; margin: 0; }
+    .status { min-height: 22px; font-size: .88rem; color: var(--muted); }
+    .status:empty { display: none; }
+    .status.fail { color: var(--text); border-left: 3px solid var(--through); padding: 8px 12px; background: var(--plate); border-radius: 0 6px 6px 0; }
 
-    .status { min-height: 22px; font-size: .88rem; color: var(--muted); display: flex; gap: 8px; align-items: center; }
-    .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; opacity: 0; }
-    .status.busy::before { opacity: 1; background: var(--signal); animation: pulse 1s ease-in-out infinite; }
-    .status.done::before { opacity: 1; background: var(--defense); }
-    .status.fail { color: var(--through); }
-    .status.fail::before { opacity: 1; }
-    @keyframes pulse { 50% { opacity: .25; } }
+    /* Start */
+    .start { max-width: 1000px; display: flex; flex-wrap: wrap; gap: 32px 56px; }
+    .start > div:first-child { flex: 1 1 420px; min-width: 0; display: grid; gap: 22px; align-content: start; }
+    .ask { display: flex; flex-wrap: wrap; gap: 10px; }
+    .big-input { flex: 1 1 260px; min-width: 0; font: 1.05rem var(--mono); padding: 11px 14px; }
+    .big-input::placeholder { color: var(--faint); }
+    .next { margin: 0; padding: 0; list-style: none; counter-reset: step; display: grid; gap: 14px; max-width: 60ch; }
+    .next li { counter-increment: step; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 0 12px; }
+    .next li::before { content: counter(step); grid-row: 1 / 3; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line-strong); display: grid; place-items: center; font-size: .84rem; color: var(--muted); }
+    .next b { font-weight: 600; }
+    .next span { color: var(--muted); font-size: .9rem; }
+    .aside { flex: 0 1 300px; align-self: flex-start; border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; display: grid; gap: 12px; background: var(--plate); }
+    .aside p { margin: 0; color: var(--muted); font-size: .9rem; }
+    .aside p b { color: var(--text); font-weight: 600; }
+
+    /* Set-up: choices on the left, what the run sends on the right */
+    .view > .setup { display: flex; flex-wrap: wrap; gap: 28px 48px; align-items: flex-start; }
+    .setup > form { flex: 1 1 440px; min-width: 0; display: grid; gap: 22px; }
+    fieldset { margin: 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 10px; }
+    legend { padding: 0; margin-bottom: 10px; font-weight: 650; }
+    .choice { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 10px; cursor: pointer; }
+    .choice:has(input:checked) { border-color: var(--signal); background: var(--plate); }
+    .choice input { accent-color: var(--signal); width: 16px; height: 16px; margin: 3px 0 0; flex: none; }
+    .choice b { display: block; font-weight: 600; }
+    .choice small { display: block; color: var(--muted); font-size: .84rem; }
+    .box { border: 1px solid var(--line); border-radius: 10px; padding: 14px; display: grid; gap: 14px; }
+
+    /* Confirm and options dialogs */
+    dialog { width: min(560px, calc(100vw - 32px)); padding: 26px; border: 1px solid var(--line-strong); border-radius: 14px; background: var(--plate); color: var(--text); }
+    dialog::backdrop { background: rgba(3, 6, 18, .72); }
+    dialog h2 { font-size: 1.35rem; line-height: 1.25; margin: 0; }
+    dialog form { display: grid; gap: 16px; }
+    .target { padding: 9px 12px; background: var(--ink); border-radius: 8px; font: 1rem var(--mono); overflow-wrap: anywhere; }
+    .sends { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+    .sends li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; color: var(--muted); }
+    .sends b { color: var(--text); font-weight: 650; text-align: right; font-variant-numeric: tabular-nums; }
+    .consent { padding: 14px; border: 1px solid var(--idle); border-radius: 10px; }
+    .consent:has(input:checked) { border-color: var(--signal); }
+    .row-end { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+
+    /* A run in progress */
+    .meter { height: 8px; border-radius: 4px; background: var(--plate-2); overflow: hidden; }
+    .meter i { display: block; height: 100%; width: 0; background: var(--signal); transition: width .35s linear; }
+    .meter.unknown i { width: 30%; animation: slide 1.2s ease-in-out infinite; }
+    @keyframes slide { 0% { margin-left: -30%; } 100% { margin-left: 100%; } }
+    .steps { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 10px; }
+    .steps li { flex: 1 1 180px; padding: 12px 14px; border: 1px dashed var(--idle); border-radius: 10px; color: var(--muted); }
+    .steps li b { display: block; color: var(--text); font-weight: 600; }
+    .steps li[data-state="now"] { border: 1px solid var(--signal); background: var(--plate); }
+    .steps li[data-state="done"] { border: 1px solid var(--line-strong); }
+    .progress-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 24px; }
 
     /* Results */
-    .result { margin-top: 26px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }  /* minmax: a wide table scrolls in its box instead of widening the page */
-    .result-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px 24px; }
-    .result-head > div:first-child { display: grid; gap: 4px; max-width: 60ch; }
-    .sub { color: var(--muted); font-size: .88rem; margin: 0; }
-    .result[hidden] { display: none; }
-    h2 { font-size: .95rem; font-weight: 600; margin: 0 0 10px; }
-    .headline { font-size: 1.25rem; line-height: 1.35; margin: 0; max-width: 60ch; font-weight: 500; }
-    .headline .k-defense { color: var(--defense); }
-    .headline .k-through { color: var(--through); }
-    .note { border-left: 3px solid var(--through); padding: 6px 12px; color: var(--text); background: #2a1a2a; border-radius: 0 6px 6px 0; font-size: .9rem; }
+    .result-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 14px 24px; }
+    .result-head > div:first-child { flex: 1 1 420px; min-width: 0; }
+    .headline { max-width: 34ch; }
+    .headline .rest { display: block; margin-top: 8px; font-size: 1rem; line-height: 1.5; font-weight: 400; letter-spacing: 0; color: var(--muted); max-width: 62ch; }
+    .k-defense, .is-defense { color: var(--defense); }
+    .k-through, .is-through { color: var(--through); }
+    .is-unknown { color: var(--unknown); }
+    .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .save { display: flex; gap: 6px; align-items: center; color: var(--faint); font-size: .8rem; }
+    .note { border-left: 3px solid var(--through); padding: 8px 12px; background: var(--plate); border-radius: 0 6px 6px 0; font-size: .9rem; margin: 0; }
+    .cols { display: flex; flex-wrap: wrap; gap: 28px 40px; align-items: flex-start; }
+    .cols > * { flex: 1 1 320px; min-width: 0; }
 
-    .lanes { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
-    .lane { padding: 14px 16px 16px; border-right: 1px solid var(--line); display: grid; align-content: start; gap: 10px; background: var(--plate); }
-    .lane:last-child { border-right: 0; }
-    .lane.empty { background: transparent; }
-    .lane h3 { margin: 0; font-size: .8rem; font-weight: 500; color: var(--muted); }
-    .vendors { display: flex; flex-direction: column; gap: 6px; }
-    .vendor { font-size: 1.02rem; font-weight: 600; }
+    /* Discover: the path a request takes to the site */
+    .path { margin: 0; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 10px 30px; align-items: stretch; }
+    .hop { position: relative; flex: 1 1 170px; min-width: 0; padding: 12px 14px 14px; border: 1px solid var(--text); border-radius: 10px; display: grid; gap: 8px; align-content: start; }
+    .hop.none { border: 1px dashed var(--idle); }
+    .hop.end { flex: 0 1 112px; border: 0; padding-inline: 0; align-content: center; color: var(--muted); font-size: .9rem; }
+    .hop + .hop::before { content: ""; position: absolute; left: -23px; top: 50%; width: 16px; border-top: 1px solid var(--faint); }
+    .hop h3 { color: var(--muted); font-weight: 500; }
+    .vendor { font-size: 1.1rem; font-weight: 650; line-height: 1.3; }
     .vendor.possible { font-weight: 400; color: var(--muted); }
+    .vendor.possible::after { content: "possible"; font-size: .75rem; border: 1px dashed var(--muted); border-radius: 4px; padding: 0 5px; margin-left: 8px; vertical-align: 2px; }
     .vendor .via { display: block; font-size: .78rem; font-weight: 400; color: var(--muted); }
-    .vendor.possible::after { content: " possible"; font-size: .75rem; border: 1px dashed var(--muted); border-radius: 4px; padding: 0 5px; margin-left: 6px; vertical-align: 2px; }
-    .none { color: var(--faint); font-size: .9rem; }
-    .verdict { margin-top: 4px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: .85rem; display: grid; gap: 2px; }
+    .verdict { padding-top: 10px; border-top: 1px dashed var(--line-strong); font-size: .85rem; display: grid; gap: 4px; justify-items: start; }
     .verdict b { font-weight: 600; }
     .verdict span { color: var(--muted); }
-    .is-defense { color: var(--defense); }
-    .is-through { color: var(--through); }
-    .is-unknown { color: var(--unknown); }
 
-    dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; font-size: .88rem; }
-    dl.facts dt { color: var(--muted); grid-column: 1; }
+    dl.facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 18px; margin: 0; font-size: .88rem; }
+    dl.facts dt { color: var(--faint); grid-column: 1; }
     dl.facts dd { margin: 0; grid-column: 2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     dl.facts.mono dd { font-family: var(--mono); font-size: .84rem; }
-
     .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
     table { width: 100%; border-collapse: collapse; font-size: .87rem; }
     th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
     tbody tr:last-child td { border-bottom: 0; }
-    th { font-weight: 500; color: var(--muted); background: var(--plate); position: sticky; top: 0; }
-    td.mono { font-family: var(--mono); font-size: .82rem; overflow-wrap: anywhere; }
-    td.muted { color: var(--muted); }
-    .cve { display: block; color: var(--muted); font-size: .78rem; white-space: nowrap; }
+    th { font-weight: 500; color: var(--muted); background: var(--plate); }
+    td.mono { font-size: .82rem; overflow-wrap: anywhere; }
     td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .cve { display: block; color: var(--muted); font-size: .78rem; white-space: nowrap; }
     tr.group-start td { border-top: 1px solid var(--line-strong); }
     .weak { color: var(--muted); font-size: .75rem; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; margin-left: 6px; }
-    .tag { display: inline-block; font-size: .76rem; font-weight: 600; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
-    .tag.blocked { background: #1a2654; color: var(--defense); }
-    .tag.passed { background: #3a1f2a; color: var(--through); }
-    .tag.error { background: #1b2545; color: var(--unknown); }
+    .tag { display: inline-block; font-size: .78rem; font-weight: 600; white-space: nowrap; }
+    .tag.blocked { color: var(--defense); }
+    .tag.passed { color: var(--through); }
+    .tag.error { color: var(--unknown); }
     tr.row-passed td:first-child { box-shadow: inset 3px 0 0 var(--through); }
 
-    .split { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: var(--plate); }
+    .split { display: flex; height: 12px; border-radius: 6px; overflow: hidden; background: var(--plate-2); }
     .split i { display: block; height: 100%; }
-    .legend { display: flex; flex-wrap: wrap; gap: 6px 20px; font-size: .86rem; color: var(--muted); margin-top: 8px; }
+    .legend { display: flex; flex-wrap: wrap; gap: 6px 22px; font-size: .87rem; color: var(--muted); margin-top: 10px; }
     .legend b { color: var(--text); font-variant-numeric: tabular-nums; }
-    .swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; }
-    .filters { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
-    .filters button, .save button {
-      appearance: none; background: none; border: 1px solid var(--line); color: var(--muted);
-      border-radius: 6px; padding: 4px 10px; font: .82rem var(--sans); cursor: pointer;
-    }
-    .filters button[aria-pressed="true"] { color: var(--text); border-color: var(--signal); }
-    .save button:hover { color: var(--text); border-color: var(--signal); }
+    .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 7px; }
+    .swatch.hollow { border: 1px solid var(--idle); }
 
+    /* Signature and Evasion results: one row per category or technique, the gaps first */
+    .rtabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+    .rtabs button { appearance: none; border: 0; background: none; color: var(--muted); font: 600 .95rem var(--sans); padding: 10px 14px 12px; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+    .rtabs button span { margin-left: 8px; font-weight: 400; font-size: .84rem; color: var(--faint); }
+    .rtabs button:hover { color: var(--text); }
+    .rtabs button[aria-selected="true"] { color: var(--text); border-bottom-color: var(--signal); }
+    .rpanel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; }
+    .groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+    .group { border: 1px solid var(--line); border-radius: 10px; }
+    .group[open] { border-color: var(--line-strong); }
+    .group > summary { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) 120px; gap: 6px 16px; align-items: center; padding: 11px 14px; cursor: pointer; }
+    .group > summary:hover { background: var(--plate); border-radius: 10px; }
+    .g-name { font-weight: 600; }
+    .g-count { color: var(--muted); font-size: .87rem; font-variant-numeric: tabular-nums; }
+    .group .split { height: 8px; }
+    .group .table-wrap { border: 0; border-top: 1px solid var(--line); border-radius: 0 0 10px 10px; }
+    .group .about { margin: 0; padding: 0 14px 12px; color: var(--muted); font-size: .84rem; }
     .bars { display: grid; gap: 8px; }
     .bars .row { display: grid; grid-template-columns: 70px 1fr 60px; gap: 12px; align-items: center; font-size: .88rem; }
     .bars .code { font-family: var(--mono); }
-    .bars .track { height: 10px; background: var(--plate); border-radius: 5px; overflow: hidden; }
+    .bars .track { height: 10px; background: var(--plate-2); border-radius: 5px; overflow: hidden; }
     .bars .track i { display: block; height: 100%; }
     .bars .count { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
-    .cols { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 28px; }
+    .estimate { padding: 16px 18px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--plate); }
+    .estimate small { display: block; color: var(--muted); font-size: .8rem; }
+    .estimate b { display: block; font-size: 1.25rem; font-weight: 650; margin-top: 2px; }
+    .estimate p { margin: 6px 0 0; color: var(--muted); font-size: .87rem; max-width: 70ch; }
 
-    :focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
-    .foot {
-      display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 24px;
-      margin-top: 56px; padding-top: 14px; border-top: 1px solid var(--line);
-      color: var(--faint); font-size: .82rem;
+    @media (max-width: 1100px) {
+      /* The path runs down the page instead of across it. */
+      .path { flex-direction: column; gap: 22px; }
+      .hop, .hop.end { flex: none; }
+      .hop + .hop::before { left: 20px; top: -17px; width: 0; height: 12px; border-top: 0; border-left: 1px solid var(--faint); }
     }
-    .foot a { color: var(--muted); text-underline-offset: 3px; }
-    .foot a:hover { color: var(--text); }
-    .bar input:focus-visible, .field input:focus-visible, .field select:focus-visible { outline: none; }
-
     @media (max-width: 820px) {
-      .page { padding: 18px 14px 48px; }
-      .lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .lane:nth-child(2) { border-right: 0; }
-      .lane:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
-      .cols { grid-template-columns: minmax(0, 1fr); }
-      .tabs { width: 100%; overflow-x: auto; scrollbar-width: none; }
+      .app { grid-template-columns: minmax(0, 1fr); }
+      .side { flex-direction: row; flex-wrap: wrap; align-items: center; padding: 12px 14px; border-right: 0; border-bottom: 1px solid var(--line); }
+      .logo { margin: 0 12px 0 0; }
+      .logo img { height: 28px; }
+      .side-label, .foot { display: none; }
+      .nav { padding: 6px 10px; }
+      .nav svg, .nav small { display: none; }
+      .sitebar { padding: 10px 14px; }
+      .view { padding: 22px 14px 40px; }
+      h1 { font-size: 1.4rem; }
+      .group > summary { grid-template-columns: minmax(0, 1fr); }
     }
     @media (max-width: 520px) {
-      .lanes { grid-template-columns: minmax(0, 1fr); }
-      .lane { border-right: 0; border-bottom: 1px solid var(--line); }
-      .lane:last-child { border-bottom: 0; }
-      .bar { flex-direction: column; }
-      .run { padding: 12px; }
-      .field.w-ua input { width: 100%; }
-      .field.w-ua { flex: 1 1 100%; }
-      .save button, .filters button { padding: 8px 12px; }
-      /* Signature results become one card per payload: category and result, then the payload. */
+      /* Result rows become one card per payload: the result first, then what was sent. */
       table.cards thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
-      table.cards tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+      table.cards tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px 10px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
       table.cards tbody tr:last-child { border-bottom: 0; }
       table.cards td { display: block; padding: 0; border: 0; }
-      table.cards .c-cat { grid-row: 1; grid-column: 1; }
-      table.cards .c-result { grid-row: 1; grid-column: 2; text-align: right; }
-      table.cards .c-payload, table.cards .c-resp, table.cards .c-more { grid-column: 1 / -1; }
-      table.cards .c-more { grid-row: auto; font-size: .82rem; color: var(--muted); }
-      table.cards .c-resp { font-size: .78rem; }
+      table.cards .c-more, table.cards .c-resp { font-size: .82rem; color: var(--muted); }
       table.cards tr.row-passed td:first-child { box-shadow: none; }
       table.cards tr.row-passed { box-shadow: inset 3px 0 0 var(--through); }
     }
     @media (prefers-reduced-motion: reduce) {
-      .status.busy::before { animation: none; }
       .meter i { transition: none; }
+      .meter.unknown i { animation: none; width: 100%; opacity: .5; }
     }
   </style>
 </head>
 <body data-assume-yes="{{ASSUME_YES}}">
-  <div class="page">
-    <header class="masthead">
-      <div class="brand">
-        <h1 class="logo"><img src="/static/brand/wafmap-logo-dark.svg" alt="wafmap" width="249" height="56"></h1>
-        <p class="tagline">Map the CDN, WAF and bot protection in front of a site.</p>
-      </div>
-      <nav class="tabs" role="tablist" aria-label="Commands">
-        <button class="tab" role="tab" id="tab-discover" aria-controls="discover-pane" aria-selected="true">Discover</button>
-        <button class="tab" role="tab" id="tab-test" aria-controls="test-pane" aria-selected="false" tabindex="-1">Signature gaps</button>
-        <button class="tab" role="tab" id="tab-rate" aria-controls="rate-pane" aria-selected="false" tabindex="-1">Rate limits</button>
-      </nav>
-    </header>
+  <div class="app">
+    <nav class="side" aria-label="Checks">
+      <p class="logo"><img src="/static/brand/wafmap-logo-dark.svg" alt="wafmap" width="151" height="34"></p>
+      <div class="side-label">Checks</div>
+      <button type="button" class="nav" id="nav-discover" data-view="discover">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
+        <span><b>Discover</b><small data-idle="What is in front of the site">What is in front of the site</small></span>
+      </button>
+      <button type="button" class="nav" id="nav-test" data-view="test">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6l-7-3Z"/></svg>
+        <span><b>Signature gaps</b><small data-idle="Which attacks the WAF lets through">Which attacks the WAF lets through</small></span>
+      </button>
+      <button type="button" class="nav" id="nav-rate" data-view="rate">
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18a9 9 0 1 1 16 0"/><path d="m12 14 4-5"/></svg>
+        <span><b>Rate limits</b><small data-idle="When the site starts refusing requests">When the site starts refusing requests</small></span>
+      </button>
+      <footer class="foot">
+        <span>wafmap {{VERSION}}</span>
+        <a href="{{WEBSITE_URL}}" target="_blank" rel="noopener noreferrer">wafmap.com</a>
+      </footer>
+    </nav>
 
     <main>
-      <section id="discover-pane" class="pane" role="tabpanel" aria-labelledby="tab-discover">
-        <p class="intro">Identifies vendors from one ordinary request plus DNS and IP ranges. Nothing that looks like an attack is sent unless you turn on the test request.</p>
-        <form class="command" id="discover-form" novalidate>
-          <div class="bar">
-            <input id="discover-url" name="url" placeholder="testme.wafmap.com" autocomplete="url" spellcheck="false" aria-label="Target URL" required>
-            <button class="run" type="submit">Run discover</button>
-          </div>
-          <div class="options">
-            <label class="check">
-              <input type="checkbox" id="discover-probe">
-              <span>Send one test request with attack strings<small>Shows whether a WAF blocks. Only use it on sites you're authorised to test.</small></span>
-            </label>
-          </div>
-          <details class="more">
-            <summary>Request options</summary>
-            <div class="options">
-              <div class="field w-ua w-agent"><label for="discover-ua">User-Agent</label><input id="discover-ua" placeholder="{{GUI_USER_AGENT}}, random or your own"></div>
-              <div class="field w-num"><label for="discover-timeout">Timeout (s)</label><input id="discover-timeout" type="number" min="1" max="120" value="5"></div>
-              {{REQUEST_FIELDS:discover}}
-            </div>
-          </details>
-          <div id="discover-status" class="status" role="status" aria-live="polite"></div>
-        </form>
-        <div id="discover-result" class="result" hidden></div>
-      </section>
+      <div class="sitebar" id="sitebar" hidden>
+        <span class="label">Site</span>
+        <b id="site-name"></b>
+        <span class="said" id="site-note"></span>
+        <span class="push">
+          <button type="button" class="link" data-open-options>Request options</button>
+          <button type="button" class="link" id="site-change">Change site</button>
+        </span>
+      </div>
 
-      <section id="test-pane" class="pane" role="tabpanel" aria-labelledby="tab-test" hidden>
-        <p class="intro">Sends each attack payload and records whether it was blocked or got through. Payloads that get through are gaps in the WAF's signatures.</p>
-        <form class="command" id="test-form" novalidate>
-          <div class="bar">
-            <input id="test-url" name="url" placeholder="testme.wafmap.com" autocomplete="url" spellcheck="false" aria-label="Target URL" required>
-            <button class="run" type="submit">Run signature test</button>
-          </div>
-          <label class="check consent">
-            <input type="checkbox" id="test-confirm" data-consent>
-            <span><b>I'm authorised to send <span id="test-count">every attack payload</span><span id="test-evasion-count" hidden></span> to this site.</b><small>One normal request goes first; if it is already blocked, nothing else is sent. <span data-ask-again>Asked again before each run.</span></small></span>
-          </label>
-          <div class="field">
-            <span class="label" id="cats-label">Categories (none picked runs all)</span>
-            <div class="cats" id="test-cats" role="group" aria-labelledby="cats-label"><span class="none">Loading categories…</span></div>
-          </div>
-          <div class="field">
-            <span class="label" id="places-label">Send each payload in (each one is a separate request)</span>
-            <div class="cats" id="test-places" role="group" aria-labelledby="places-label">
-              <label class="cat"><input type="checkbox" value="query" checked><span>Query string</span></label>
-              <label class="cat"><input type="checkbox" value="form"><span>Form body</span></label>
-              <label class="cat"><input type="checkbox" value="json"><span>JSON body</span></label>
-              <label class="cat"><input type="checkbox" value="cookie"><span>Cookie</span></label>
-              <label class="cat"><input type="checkbox" value="header"><span>Referer header</span></label>
+      <section id="start-view" class="view" aria-labelledby="start-title">
+        <div class="start">
+          <div>
+            <div>
+              <h1 id="start-title" tabindex="-1">Which site do you want to look at?</h1>
+              <p class="lede">wafmap maps the CDN, WAF and bot protection in front of a site, then tests what they let through.</p>
             </div>
-          </div>
-          <div class="field evasion">
-            <label class="check">
-              <input type="checkbox" id="test-evasion" aria-controls="test-evasion-options" aria-expanded="false">
-              <span><b>Evasion: also test encoded and reshaped versions of blocked payloads</b><small>Runs after the signature test, only on payloads the WAF confirmed blocking, and reports whether it still holds them.</small></span>
-            </label>
-            <div id="test-evasion-options" hidden>
+            <form id="start-form" novalidate>
               <div class="field">
-                <span class="label" id="techniques-label">Techniques (none picked uses all)</span>
-                <div class="cats" id="test-techniques" role="group" aria-labelledby="techniques-label"><span class="none">Loading techniques…</span></div>
+                <label for="site-url">Site address</label>
+                <div class="ask">
+                  <input class="big-input" id="site-url" name="url" placeholder="testme.wafmap.com" autocomplete="url" spellcheck="false" required>
+                  <button class="run" type="submit">Run Discover</button>
+                </div>
+                <span class="hint">Discover sends one ordinary request and looks up DNS. Nothing that looks like an attack is sent. <button type="button" class="link" data-open-options>Request options</button></span>
               </div>
-              <div class="options">
-                <div class="field"><label for="test-evasion-controls">Blocked payloads to reshape</label><select id="test-evasion-controls"><option value="first">One per category and placement</option><option value="all">Every blocked payload</option></select></div>
-                <div class="field w-num"><label for="test-evasion-max">Request limit</label><input id="test-evasion-max" type="number" min="1" max="2000" value="500" title="If Evasion would need more requests than this, it sends none"></div>
-              </div>
+              <div id="start-status" class="status" role="status" aria-live="polite"></div>
+            </form>
+            <div>
+              <h2>What happens next</h2>
+              <ol class="next">
+                <li><b>Discover</b><span>Names the CDN, WAF and bot protection it can see. Safe to run on any site.</span></li>
+                <li><b>Signature gaps</b><span>Sends attack payloads and shows which ones the WAF lets through. Asks for your authorisation before anything is sent.</span></li>
+                <li><b>Rate limits</b><span>Sends a short burst and shows when the site starts refusing requests. Asks for your authorisation too.</span></li>
+              </ol>
             </div>
           </div>
-          <details class="more">
-            <summary>Request options</summary>
-            <div class="options">
-              <div class="field w-ua w-agent"><label for="test-ua">User-Agent</label><input id="test-ua" placeholder="{{GUI_USER_AGENT}}, random or your own"></div>
-              <div class="field w-num"><label for="test-timeout">Timeout (s)</label><input id="test-timeout" type="number" min="1" max="120" value="5"></div>
-              <div class="field w-num"><label for="test-delay">Delay (s)</label><input id="test-delay" type="number" min="0" max="10" step="0.5" value="0" title="Pause between payloads, for sites that rate-limit"></div>
-              {{REQUEST_FIELDS:test}}
-            </div>
-          </details>
-          <div id="test-status" class="status" role="status" aria-live="polite"></div>
-          <div id="test-meter" class="meter" hidden><i></i></div>
-        </form>
-        <div id="test-result" class="result" hidden></div>
+          <div class="aside">
+            <p><b>Only test sites you own or are authorised to test.</b></p>
+            <p>The two active tests send traffic a site's owner can see in their logs, and wafmap asks you to confirm before each run.</p>
+            <p>Results stay in this window until you save a report.</p>
+          </div>
+        </div>
       </section>
 
-      <section id="rate-pane" class="pane" role="tabpanel" aria-labelledby="tab-rate" hidden>
-        <p class="intro">Sends a burst of requests at a fixed rate and reports whether, and when, the site starts limiting them (HTTP 429, a block page, or a 403 or 503 the first request did not get).</p>
-        <form class="command" id="rate-form" novalidate>
-          <div class="bar">
-            <input id="rate-url" name="url" placeholder="testme.wafmap.com" autocomplete="url" spellcheck="false" aria-label="Target URL" required>
-            <button class="run" type="submit">Run rate-limit test</button>
-          </div>
-          <div class="options">
-            <div class="field w-num"><label for="rate-rps">Requests / s (max 50)</label><input id="rate-rps" type="number" min="1" max="50" value="10"></div>
-            <div class="field w-num"><label for="rate-window">For (s, max 60)</label><input id="rate-window" type="number" min="1" max="60" value="5"></div>
-            <div class="field"><label for="rate-method">Method</label><select id="rate-method"><option>GET</option><option>POST</option></select></div>
-          </div>
-          <details class="more">
-            <summary>Request options</summary>
-            <div class="options">
-              <div class="field w-num"><label for="rate-concurrency">Workers</label><input id="rate-concurrency" type="number" min="1" max="100" placeholder="auto"></div>
-              <div class="field w-num"><label for="rate-timeout">Timeout (s)</label><input id="rate-timeout" type="number" min="1" max="120" value="5"></div>
-              {{REQUEST_FIELDS:rate}}
+      <section id="discover-view" class="view" hidden>
+        <div data-part="progress" hidden>
+          <div><h1 id="discover-progress-title" tabindex="-1">Looking at the site</h1>
+          <p class="lede">One ordinary request, plus DNS and IP range lookups.</p></div>
+          <div class="meter unknown"><i></i></div>
+        </div>
+        <div data-part="fail" hidden>
+          <div><h1 tabindex="-1">Discover could not look at this site</h1></div>
+          <div id="discover-status" class="status" role="status" aria-live="polite"></div>
+          <div class="actions"><button type="button" class="run" data-again="discover">Try again</button><button type="button" class="btn" data-change-site>Change site</button></div>
+        </div>
+        <div data-part="result" id="discover-result" hidden></div>
+      </section>
+
+      <section id="test-view" class="view" hidden>
+        <div data-part="setup" class="setup">
+          <form id="test-form" novalidate>
+            <div>
+              <h1 tabindex="-1">Set up the signature test</h1>
+              <p class="lede">Sends each attack payload and records whether it was blocked or got through. Payloads that get through are gaps in the WAF's signatures.</p>
             </div>
-          </details>
-          <p class="caution"><b>Sends <span id="rate-total">50</span> requests</b> in <span id="rate-secs">5</span> s. That is real load on the target. One first request goes before them: if it is refused, nothing else is sent. A run stops after 60 s, or sooner once five responses in a row are limited, and every request identifies itself as wafmap.</p>
-          <label class="check consent">
-            <input type="checkbox" id="rate-confirm" data-consent>
-            <span><b>I'm authorised to send this load to this site.</b><small><span data-ask-again>Asked again before each run.</span></small></span>
-          </label>
-          <div id="rate-status" class="status" role="status" aria-live="polite"></div>
-          <div id="rate-meter" class="meter" hidden><i></i></div>
-        </form>
-        <div id="rate-result" class="result" hidden></div>
+            <div id="test-status" class="status" role="status" aria-live="polite"></div>
+            <fieldset>
+              <legend>What to send</legend>
+              <label class="choice"><input type="radio" name="test-scope" value="all" checked><span><b>Every category</b><small>The fullest picture of what the WAF covers.</small></span></label>
+              <label class="choice"><input type="radio" name="test-scope" value="picked"><span><b>Only the categories I pick</b><small>For a quick check, or to look at one kind of attack.</small></span></label>
+              <div class="cats" id="test-cats" role="group" aria-label="Categories" hidden><span class="none">Loading categories…</span></div>
+            </fieldset>
+            <fieldset>
+              <legend id="places-label">Where each payload goes</legend>
+              <div class="cats" id="test-places" role="group" aria-labelledby="places-label">
+                <label class="cat"><input type="checkbox" value="query" checked><span>Query string</span></label>
+                <label class="cat"><input type="checkbox" value="form"><span>Form body</span></label>
+                <label class="cat"><input type="checkbox" value="json"><span>JSON body</span></label>
+                <label class="cat"><input type="checkbox" value="cookie"><span>Cookie</span></label>
+                <label class="cat"><input type="checkbox" value="header"><span>Referer header</span></label>
+              </div>
+              <span class="hint muted" style="font-size:.84rem">Each place is a separate request for every payload.</span>
+            </fieldset>
+            <div class="box">
+              <label class="check">
+                <input type="checkbox" id="test-evasion" aria-controls="test-evasion-options" aria-expanded="false">
+                <span><b>Evasion: also test encoded and reshaped versions of blocked payloads</b><small>Runs after the signature test, only on payloads the WAF confirmed blocking, and reports whether it still holds them.</small></span>
+              </label>
+              <div id="test-evasion-options" hidden>
+                <div class="field" style="margin-bottom:14px">
+                  <span class="label" id="techniques-label">Techniques (none picked uses all)</span>
+                  <div class="cats" id="test-techniques" role="group" aria-labelledby="techniques-label"><span class="none">Loading techniques…</span></div>
+                </div>
+                <div class="options">
+                  <div class="field"><label for="test-evasion-controls">Blocked payloads to reshape</label><select id="test-evasion-controls"><option value="first">One per category and placement</option><option value="all">Every blocked payload</option></select></div>
+                  <div class="field w-num"><label for="test-evasion-max">Request limit</label><input id="test-evasion-max" type="number" min="1" max="2000" value="500" title="If Evasion would need more requests than this, it sends none"></div>
+                </div>
+              </div>
+            </div>
+            <details class="more">
+              <summary>More options: delay between payloads</summary>
+              <div class="options">
+                <div class="field w-num"><label for="test-delay">Delay (s)</label><input id="test-delay" type="number" min="0" max="10" step="0.5" value="0" title="Pause between payloads, for sites that rate-limit"></div>
+              </div>
+            </details>
+          </form>
+          <div class="aside">
+            <h2 style="margin:0">This run sends</h2>
+            <p><b>1 normal request first.</b> If it is already blocked, nothing else is sent.</p>
+            <p>Then <b id="test-count">every attack payload</b><span id="test-places-count"></span>.</p>
+            <p id="test-evasion-count" hidden></p>
+            <button type="button" class="run" id="test-review">Review and run</button>
+            <p style="font-size:.8rem">Nothing is sent until you confirm.</p>
+          </div>
+        </div>
+        <div data-part="progress" hidden>
+          <div class="progress-head">
+            <div><h1 id="test-progress-title" tabindex="-1" aria-live="polite">Starting the signature test</h1><p class="sub" id="test-progress-note"></p></div>
+            <div class="actions"><span class="muted" id="test-time"></span><button type="button" class="btn" id="test-stop" data-stop="test">Stop the run</button></div>
+          </div>
+          <div id="test-meter" class="meter"><i></i></div>
+          <ol class="steps" id="test-steps">
+            <li><b>Normal request</b>Checks the site answers before anything else is sent.</li>
+            <li><b>Signature test</b>One request for each payload and place.</li>
+            <li><b>Evasion</b>Reshaped versions of the payloads the WAF blocked.</li>
+          </ol>
+        </div>
+        <div data-part="result" id="test-result" hidden></div>
+      </section>
+
+      <section id="rate-view" class="view" hidden>
+        <div data-part="setup" class="setup">
+          <form id="rate-form" novalidate>
+            <div>
+              <h1 tabindex="-1">Set up the rate-limit test</h1>
+              <p class="lede">Sends a burst of requests at a fixed pace and reports whether, and when, the site starts limiting them (HTTP 429, a block page, or a 403 or 503 the first request did not get).</p>
+            </div>
+            <div id="rate-status" class="status" role="status" aria-live="polite"></div>
+            <fieldset>
+              <legend>Pace</legend>
+              <label class="choice"><input type="radio" name="rate-pace" value="burst" checked><span><b>Standard burst</b><small>10 requests a second for 5 seconds.</small></span></label>
+              <label class="choice"><input type="radio" name="rate-pace" value="slow"><span><b>Slower and longer</b><small>2 requests a second for 30 seconds. Shows limits counted over a longer time.</small></span></label>
+              <label class="choice"><input type="radio" name="rate-pace" value="own"><span><b>My own pace</b><small>Up to 50 requests a second, for up to 60 seconds.</small></span></label>
+              <div class="options" id="rate-own" hidden>
+                <div class="field w-num"><label for="rate-rps">Requests a second</label><input id="rate-rps" type="number" min="1" max="50" value="10"></div>
+                <div class="field w-num"><label for="rate-window">For (seconds)</label><input id="rate-window" type="number" min="1" max="60" value="5"></div>
+              </div>
+            </fieldset>
+            <div class="options">
+              <div class="field"><label for="rate-method">Method</label><select id="rate-method"><option>GET</option><option>POST</option></select></div>
+            </div>
+            <details class="more">
+              <summary>More options: workers</summary>
+              <div class="options">
+                <div class="field w-num"><label for="rate-concurrency">Workers</label><input id="rate-concurrency" type="number" min="1" max="100" placeholder="auto"></div>
+              </div>
+            </details>
+          </form>
+          <div class="aside">
+            <h2 style="margin:0">This run sends</h2>
+            <p><b>1 first request.</b> If it is refused, nothing else is sent.</p>
+            <p>Then <b><span id="rate-total">50</span> requests</b> in <span id="rate-secs">5</span> s. That is real load on the site.</p>
+            <p>A run stops after 60 s, or sooner once five answers in a row are limited. Every request identifies itself as wafmap.</p>
+            <button type="button" class="run" id="rate-review">Review and run</button>
+            <p style="font-size:.8rem">Nothing is sent until you confirm.</p>
+          </div>
+        </div>
+        <div data-part="progress" hidden>
+          <div class="progress-head">
+            <div><h1 id="rate-progress-title" tabindex="-1" aria-live="polite">Starting the rate-limit test</h1><p class="sub" id="rate-progress-note"></p></div>
+            <div class="actions"><span class="muted" id="rate-time"></span><button type="button" class="btn" id="rate-stop" data-stop="rate">Stop the run</button></div>
+          </div>
+          <div id="rate-meter" class="meter"><i></i></div>
+        </div>
+        <div data-part="result" id="rate-result" hidden></div>
       </section>
     </main>
-    <footer class="foot">
-      <span>wafmap {{VERSION}}</span>
-      <a href="{{WEBSITE_URL}}" target="_blank" rel="noopener noreferrer">wafmap.com</a>
-    </footer>
   </div>
+
+  <dialog id="confirm" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title">Send test traffic to this site?</h2>
+      <div class="target" id="confirm-site"></div>
+      <ul class="sends" id="confirm-lines"></ul>
+      <p class="sub" id="confirm-note" style="margin:0"></p>
+      <label class="check consent">
+        <input type="checkbox" id="confirm-box" data-consent>
+        <span><b>I own this site or I'm authorised to test it</b><small data-ask-again>Asked again before each run.</small></span>
+      </label>
+      <div class="row-end">
+        <button type="submit" class="btn" value="no">Back</button>
+        <button type="submit" class="run" id="confirm-yes" value="yes" disabled>Send</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="options" aria-labelledby="options-title">
+    <form method="dialog">
+      <h2 id="options-title">Request options</h2>
+      <p class="sub" style="margin:0">Used by every check on this site.</p>
+      <div class="field"><label for="req-ua">User-Agent</label><input id="req-ua" spellcheck="false" autocomplete="off" placeholder="{{GUI_USER_AGENT}}, random or your own"><span class="hint">Leave empty to identify as wafmap. Rate-limit runs always identify as wafmap.</span></div>
+      <div class="field w-num"><label for="req-timeout">Timeout (s)</label><input id="req-timeout" type="number" min="1" max="120" value="5"></div>
+      <div class="field"><label for="req-headers">Extra headers</label><textarea id="req-headers" rows="2" spellcheck="false" autocomplete="off" placeholder="Authorization: Bearer ...&#10;X-Api-Key: ..."></textarea><span class="hint">One per line, as Name: value. Sent only to the target's host. Values are not saved in reports.</span></div>
+      <div class="field"><label for="req-cookie">Cookies</label><input id="req-cookie" spellcheck="false" autocomplete="off" placeholder="session=...; theme=dark"></div>
+      <div class="field"><label for="req-proxy">Proxy</label><input id="req-proxy" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:8080 (Burp, ZAP)"></div>
+      <div class="row-end"><button type="submit" class="run">Done</button></div>
+    </form>
+  </dialog>
 
   <script>
     const qs = (s, root = document) => root.querySelector(s);
     const qsa = (s, root = document) => [...root.querySelectorAll(s)];
-    // Started with --yes: the authorisation boxes start ticked and stay ticked between runs.
+    // Started with --yes: the authorisation box starts ticked and stays ticked between runs.
     const ASSUME_YES = document.body.dataset.assumeYes === "1";
     if (ASSUME_YES) qsa("[data-ask-again]").forEach((el) => { el.textContent = "Stays ticked between runs (started with --yes)."; });
     const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -444,7 +581,7 @@ HTML_PAGE = r"""<!doctype html>
     function setStatus(id, message, state) {
       const el = qs(id);
       el.className = "status " + (state || "");
-      el.textContent = message;
+      el.textContent = message || "";
     }
 
     async function postJSON(url, payload) {
@@ -464,95 +601,128 @@ HTML_PAGE = r"""<!doctype html>
     }
     const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
     const cap = (text) => text.charAt(0).toUpperCase() + text.slice(1);
-    const running = {};     // form name -> id of its run in progress
-    const lastResult = {};  // form name -> the result on screen, for the save buttons
-
-    // The headline with the save buttons beside it, so they're reachable without scrolling past the table.
-    const head = (headline, sub) => '<div class="result-head"><div><p class="headline">' + headline + "</p>" + (sub || "") + "</div><!--save--></div>";
+    const num = (id, fallback) => Number(qs(id).value || fallback);
     const catLabel = (name) => {
       const words = String(name || "").split("_").map((w) => ({ SQL: "SQL", XSS: "XSS", LDAP: "LDAP", HTTP: "HTTP", HTML: "HTML", XPATH: "XPath", LOG4SHELL: "Log4Shell" }[w.toUpperCase()] || w.toLowerCase()));
       return cap(words.join(" ")).replace(/\b(n)on browser/i, "$1on-browser").replace(/\b(s)erver side/i, "$1erver-side");
     };
 
-    function saveBar(name) {
-      return '<div class="save" role="group" aria-label="Save results">' +
-        '<button type="button" data-save="html" data-for="' + name + '">HTML report</button>' +
-        '<button type="button" data-save="json" data-for="' + name + '">JSON</button></div>';
-    }
+    // ---- One site, three checks ----
+    let site = "";          // the site every check runs against
+    let view = "start";
+    const active = {};      // check name -> the run in progress (a new site makes older runs stale)
+    const running = {};     // check name -> id of its background run
+    const lastResult = {};  // check name -> the result on screen, for the save buttons
+    const lastAsk = {};     // check name -> what the confirm step showed, for Run again
+    const CHECKS = ["discover", "test", "rate"];
 
-    // Shared runner: validation, busy state, progress, Stop, timing, errors.
-    // With `job`, the run goes to the background and the page follows it; leaving the page stops it.
-    function wire(name, label, build, render, job) {
-      const form = qs("#" + name + "-form");
-      const btn = qs(".run", form);
-      const idle = btn.textContent;
-      const meter = qs("#" + name + "-meter");
-      const consent = qs("[data-consent]", form);
-      // Run looks unavailable until the authorisation box is ticked; pressing it anyway says why.
-      const syncLock = () => btn.classList.toggle("locked", !!consent && !consent.checked && !running[name]);
-      if (consent) { consent.checked = consent.checked || ASSUME_YES; consent.addEventListener("change", syncLock); syncLock(); }
-      const status = (message, state) => setStatus("#" + name + "-status", message, state);
-      form.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        if (running[name]) {  // The button reads Stop while a run is going.
-          btn.disabled = true; btn.textContent = "Stopping…";
-          status("Stopping. Nothing more will be sent.", "busy");
-          fetch("/api/jobs/" + running[name] + "/stop", { method: "POST" }).catch(() => {});
-          return;
-        }
-        const target = qs("#" + name + "-url").value.trim();
-        if (!target) {
-          qs("#" + name + "-url").focus();
-          return status("Enter a target URL or hostname.", "fail");
-        }
-        const body = build(target);
-        if (!body) return;  // build() has already said what to fix.
-        btn.classList.remove("locked");
-        btn.disabled = true; btn.textContent = "Running…";
-        status("Running " + label + " against " + target + "…", "busy");
-        const started = performance.now();
-        const secs = () => { const t = (performance.now() - started) / 1000; return t < 0.1 ? "under 0.1" : t.toFixed(1); };
-        const out = qs("#" + name + "-result");
-        try {
-          let data, stopped = false;
-          if (job) {
-            let run = await postJSON("/api/jobs", { command: job.command, ...body });
-            running[name] = run.id;
-            btn.disabled = false; btn.textContent = "Stop"; btn.classList.add("stop");
-            meter.hidden = false;
-            while (run.state === "running") {
-              meter.firstElementChild.style.width = (run.total ? Math.min(100, (run.done / run.total) * 100) : 0) + "%";
-              if (!btn.disabled) status(job.progress(run), "busy");
-              await sleep(400);
-              run = await getJSON("/api/jobs/" + run.id);
-            }
-            if (run.state === "failed") throw new Error(run.error || "The run failed.");
-            data = run.result;
-            stopped = run.state === "stopped";
-          } else {
-            data = await postJSON("/api/" + name, body);
-          }
-          lastResult[name] = data;
-          out.innerHTML = render(data).replace("<!--save-->", saveBar(name));
-          out.hidden = false;
-          status(stopped ? "Stopped after " + secs() + " s. Showing what came back before the stop."
-                         : cap(label) + " finished in " + secs() + " s.", "done");
-        } catch (err) {
-          out.hidden = true;  // Don't leave an older run's results looking current.
-          status(cap(label) + " failed: " + err.message, "fail");
-        } finally {
-          delete running[name];
-          if (meter) meter.hidden = true;  // Discover has no progress bar.
-          btn.disabled = false; btn.textContent = idle; btn.classList.remove("stop");
-          syncLock();
-        }
-      });
+    function part(name, which) {
+      qsa("#" + name + "-view > [data-part]").forEach((el) => { el.hidden = el.dataset.part !== which; });
     }
+    function navState(name, text) {
+      const el = qs("#nav-" + name + " small");
+      el.textContent = text || el.dataset.idle;
+    }
+    function go(next, focus = true) {
+      if (next !== "start" && !site) {
+        next = "start";
+        setStatus("#start-status", "Enter a site address first. Every check runs against it.", "fail");
+      }
+      view = next;
+      ["start", ...CHECKS].forEach((v) => { qs("#" + v + "-view").hidden = v !== view; });
+      qsa(".nav").forEach((b) => b.setAttribute("aria-current", b.dataset.view === view ? "page" : "false"));
+      qs("#sitebar").hidden = view === "start";
+      if (!focus) return;
+      if (view === "start") return qs("#site-url").focus({ preventScroll: true });
+      const title = qsa("#" + view + "-view h1").find((h) => h.offsetParent);
+      if (title) title.focus({ preventScroll: true });
+      scrollTo(0, 0);
+    }
+    function stopRun(name) {
+      if (!running[name]) return;
+      const stop = qs("#" + name + "-stop");
+      stop.disabled = true; stop.textContent = "Stopping…";
+      qs("#" + name + "-progress-note").textContent = "Stopping. Nothing more will be sent.";
+      fetch("/api/jobs/" + running[name] + "/stop", { method: "POST" }).catch(() => {});
+    }
+    // A new site clears what the old one showed and stops what was still running against it.
+    function setSite(value) {
+      const next = value.trim();
+      if (!next) return false;
+      if (next !== site) {
+        Object.values(running).forEach((id) => fetch("/api/jobs/" + id + "/stop", { method: "POST" }).catch(() => {}));
+        CHECKS.forEach((n) => {
+          delete active[n]; delete running[n]; delete lastResult[n]; delete lastAsk[n];
+          qs("#" + n + "-result").innerHTML = "";
+          setStatus("#" + n + "-status", "");
+          navState(n);
+        });
+        part("test", "setup"); part("rate", "setup");
+        site = next;
+        qs("#site-name").textContent = site;
+        qs("#site-note").textContent = "";
+      }
+      return true;
+    }
+    qsa(".nav").forEach((b) => b.addEventListener("click", () => go(b.dataset.view)));
+    qs("#site-change").addEventListener("click", () => go("start"));
+    qs("#start-form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      if (!setSite(qs("#site-url").value)) {
+        qs("#site-url").focus();
+        return setStatus("#start-status", "Enter a site address, such as testme.wafmap.com.", "fail");
+      }
+      setStatus("#start-status", "");
+      go("discover", false);
+      runDiscover(false);
+    });
     // Closing or leaving the page stops its runs at once (the server also stops runs nobody follows).
     addEventListener("pagehide", () => Object.values(running).forEach((id) => navigator.sendBeacon("/api/jobs/" + id + "/stop")));
 
+    // Request options: one set for every check on the site. Names only are shown back, never values.
+    qs("#options").addEventListener("close", () => { if (view === "start") qs("#site-url").focus(); });
+    const reqOpts = () => ({
+      timeout: num("#req-timeout", 5), headers: qs("#req-headers").value,
+      cookie: qs("#req-cookie").value.trim(), proxy: qs("#req-proxy").value.trim(),
+    });
+    const optFacts = (d) => [
+      d.client_ja4 ? ["TLS fingerprint", d.client_ja4 + " (JA4" + (d.proxy ? "; a proxy that opens its own TLS connection shows the site its own)" : ")")] : null,
+      (d.extra_headers || []).length ? ["Extra headers", d.extra_headers.join(", ") + " (values not shown)"] : null,
+      (d.cookies || []).length ? ["Cookies", d.cookies.join(", ") + " (values not shown)"] : null,
+      d.proxy ? ["Proxy", d.proxy] : null,
+    ].filter(Boolean);
+
+    // The headline, with the save buttons and the next actions beside it.
+    function head(name, headline, sub) {
+      const more = name === "discover" ? "" : '<button type="button" class="btn small" data-setup="' + name + '">Change set-up</button>';
+      return '<div class="result-head"><div><h1 class="headline" tabindex="-1">' + headline + "</h1>" + (sub || "") + '<p class="sub"><!--when--></p></div>' +
+        '<div class="actions"><div class="save" role="group" aria-label="Save results"><span>Save</span>' +
+        '<button type="button" class="btn small" data-save="html" data-for="' + name + '">HTML report</button>' +
+        '<button type="button" class="btn small" data-save="json" data-for="' + name + '">JSON</button></div>' + more +
+        '<button type="button" class="btn small" data-again="' + name + '">Run again</button></div></div>';
+    }
+    function showResult(name, html, when) {
+      const out = qs("#" + name + "-result");
+      out.innerHTML = html.replace("<!--when-->", esc(when || ""));
+      part(name, "result");
+      if (view === name) { qs("h1", out).focus({ preventScroll: true }); scrollTo(0, 0); }
+    }
+
     document.addEventListener("click", async (event) => {
-      const button = event.target.closest("[data-save]");
+      const t = event.target;
+      if (t.closest("[data-open-options]")) return qs("#options").showModal();
+      if (t.closest("[data-change-site]")) return go("start");
+      if (t.closest("[data-go]")) return go(t.closest("[data-go]").dataset.go);
+      if (t.closest("[data-stop]")) return stopRun(t.closest("[data-stop]").dataset.stop);
+      if (t.closest("[data-probe]")) return runDiscover(true);
+      const setup = t.closest("[data-setup]");
+      if (setup) { part(setup.dataset.setup, "setup"); return go(setup.dataset.setup); }
+      const again = t.closest("[data-again]");
+      if (again) {
+        if (again.dataset.again === "discover") return runDiscover((lastResult.discover?.waf_test || {}).state !== "not_run" && !!lastResult.discover);
+        return lastAsk[again.dataset.again] && askConfirm(lastAsk[again.dataset.again]);
+      }
+      const button = t.closest("[data-save]");
       if (!button) return;
       const format = button.dataset.save, label = button.textContent;
       button.disabled = true;
@@ -572,31 +742,81 @@ HTML_PAGE = r"""<!doctype html>
         button.disabled = false;
       }
     });
-    const num = (id, fallback) => Number(qs(id).value || fallback);
 
-    // Tabs
-    const tabs = qsa(".tab");
-    function selectTab(tab) {
-      tabs.forEach((t) => {
-        const on = t === tab;
-        t.setAttribute("aria-selected", on);
-        t.tabIndex = on ? 0 : -1;
-        qs("#" + t.getAttribute("aria-controls")).hidden = !on;
-      });
-      qs("#" + tab.getAttribute("aria-controls") + " .bar input").focus({ preventScroll: true });
+    // ---- The confirm step: what is about to be sent, and the authorisation box ----
+    let confirmed = null;
+    function askConfirm(ask) {
+      const dialog = qs("#confirm"), box = qs("#confirm-box"), yes = qs("#confirm-yes");
+      qs("#confirm-site").textContent = site;
+      qs("#confirm-lines").innerHTML = ask.lines.map(([n, text]) => "<li><b>" + esc(n) + "</b><span>" + esc(text) + "</span></li>").join("");
+      qs("#confirm-note").textContent = ask.note;
+      yes.textContent = ask.button;
+      box.checked = ASSUME_YES;
+      yes.disabled = !box.checked;
+      confirmed = ask.run;
+      dialog.returnValue = "no";
+      dialog.showModal();
+      (box.checked ? yes : box).focus();
     }
-    tabs.forEach((tab, i) => {
-      tab.addEventListener("click", () => selectTab(tab));
-      tab.addEventListener("keydown", (e) => {
-        const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-        if (!step) return;
-        const next = tabs[(i + step + tabs.length) % tabs.length];
-        selectTab(next); next.focus();
-      });
+    qs("#confirm-box").addEventListener("change", (e) => { qs("#confirm-yes").disabled = !e.target.checked; });
+    qs("#confirm").addEventListener("close", (e) => {
+      const run = confirmed;
+      confirmed = null;
+      if (e.target.returnValue === "yes" && qs("#confirm-box").checked && run) run();
     });
+
+    // Shared runner for the two active tests: a background run the page follows and can stop.
+    async function runJob(name, label, body, job, render) {
+      if (active[name]) return;
+      const mine = active[name] = {};
+      const stale = () => active[name] !== mine;
+      const title = qs("#" + name + "-progress-title"), note = qs("#" + name + "-progress-note");
+      const meter = qs("#" + name + "-meter"), stop = qs("#" + name + "-stop"), clock = qs("#" + name + "-time");
+      title.textContent = "Starting the " + label; note.textContent = "";
+      meter.firstElementChild.style.width = "0%";
+      stop.disabled = false; stop.textContent = "Stop the run";
+      setStatus("#" + name + "-status", "");
+      part(name, "progress");
+      navState(name, "Running");
+      go(name);
+      const started = performance.now();
+      const secs = () => { const t = (performance.now() - started) / 1000; return t < 0.1 ? "under 0.1" : t.toFixed(1); };
+      const tick = () => { const s = Math.floor((performance.now() - started) / 1000); clock.textContent = s < 60 ? s + " s" : Math.floor(s / 60) + " min " + (s % 60) + " s"; };
+      tick();
+      const timer = setInterval(tick, 1000);
+      try {
+        let run = await postJSON("/api/jobs", { command: job.command, ...body, confirmed: true });
+        if (stale()) { fetch("/api/jobs/" + run.id + "/stop", { method: "POST" }).catch(() => {}); return; }
+        running[name] = run.id;
+        while (run.state === "running") {
+          meter.firstElementChild.style.width = (run.total ? Math.min(100, (run.done / run.total) * 100) : 0) + "%";
+          if (!stop.disabled) job.progress(run, title, note);
+          await sleep(400);
+          run = await getJSON("/api/jobs/" + run.id);
+          if (stale()) return;
+        }
+        if (run.state === "failed") throw new Error(run.error || "The run failed.");
+        const data = run.result;
+        lastResult[name] = data;
+        navState(name, job.state(data));
+        showResult(name, render(data), run.state === "stopped"
+          ? "Stopped after " + secs() + " s. Showing what came back before the stop."
+          : cap(label) + " finished in " + secs() + " s.");
+      } catch (err) {
+        if (stale()) return;
+        part(name, "setup");  // Nothing came back, so don't leave an older run's results looking current.
+        setStatus("#" + name + "-status", cap(label) + " failed: " + err.message, "fail");
+        navState(name);
+        if (view === name) scrollTo(0, 0);
+      } finally {
+        clearInterval(timer);
+        if (!stale()) { delete active[name]; delete running[name]; }
+      }
+    }
 
     // ---- Discover ----
     const LANES = [["cdn", "CDN / edge"], ["waf", "WAF"], ["bot", "Bot protection"], ["other", "Other"]];
+    const HOPS = [["cdn", "CDN or edge"], ["waf", "WAF"], ["bot", "Bot protection"]];
     const SOURCE = { header: "Header", cookie: "Cookie", dns: "DNS", ip: "IP range" };
 
     function wafVerdict(waf) {
@@ -611,6 +831,36 @@ HTML_PAGE = r"""<!doctype html>
       }
     }
 
+    async function runDiscover(probe) {
+      if (active.discover || !site) return;
+      const mine = active.discover = {};
+      const stale = () => active.discover !== mine;
+      qs("#discover-progress-title").textContent = (probe ? "Sending one test request to " : "Looking at ") + site;
+      part("discover", "progress");
+      navState("discover", "Looking");
+      go("discover");
+      const started = performance.now();
+      try {
+        const data = await postJSON("/api/discover", { url: site, user_agent: qs("#req-ua").value.trim(), probe: !!probe, ...reqOpts() });
+        if (stale()) return;
+        lastResult.discover = data;
+        const found = (data.detected || []).length ? data.detected : [];
+        navState("discover", found.length ? found.slice(0, 2).join(", ") + (found.length > 2 ? " and more" : "") + " found"
+          : (data.possible || []).length ? "Weak signals only" : "No vendor identified");
+        qs("#site-note").textContent = data.status_code ? "answers with HTTP " + data.status_code : "";
+        const t = (performance.now() - started) / 1000;
+        showResult("discover", renderDiscover(data), "Discover finished in " + (t < 0.1 ? "under 0.1" : t.toFixed(1)) + " s.");
+      } catch (err) {
+        if (stale()) return;
+        setStatus("#discover-status", "Discover failed: " + err.message, "fail");
+        part("discover", "fail");
+        navState("discover", "Could not look");
+        if (view === "discover") qs("#discover-view [data-part=fail] h1").focus({ preventScroll: true });
+      } finally {
+        if (!stale()) delete active.discover;
+      }
+    }
+
     function renderDiscover(data) {
       const ev = data.evidence || {};
       const lanes = Object.fromEntries(LANES.map(([k]) => [k, []]));
@@ -622,9 +872,6 @@ HTML_PAGE = r"""<!doctype html>
 
       const waf = data.waf_test || {};
       const [wafCls, wafText] = wafVerdict(waf);
-      const wafDetail = waf.state === "not_run"
-        ? "Turn on the test request to check whether anything blocks."
-        : (waf.detail || "");
 
       const confirmedCount = (data.detected || []).length + (waf.state === "blocked" && waf.vendor && !(data.detected || []).includes(waf.vendor) ? 1 : 0);
       let headline;
@@ -646,21 +893,29 @@ HTML_PAGE = r"""<!doctype html>
         headline = "No CDN, WAF or bot-protection vendor identified.";
       }
 
-      const lanesHtml = LANES.map(([k, label]) => {
-        const items = lanes[k];
-        const list = items.length
-          ? items.map((v) => {
-              const info = ev[v.name] || {};
-              const via = info.redirect_only && (info.hosts || []).length
-                ? '<small class="via">only on redirect from ' + esc(info.hosts.join(", ")) + "</small>" : "";
-              return '<div class="vendor' + (v.possible ? " possible" : "") + '">' + esc(v.name) + via + "</div>";
-            }).join("")
-          : '<div class="none">None seen</div>';
-        const verdict = k === "waf"
-          ? '<div class="verdict"><b class="' + wafCls + '">' + esc(wafText) + "</b><span>" + esc(wafDetail) + "</span></div>"
-          : "";
-        return '<div class="lane' + (items.length || k === "waf" ? "" : " empty") + '"><h3>' + label + '</h3><div class="vendors">' + list + "</div>" + verdict + "</div>";
+      const vendorList = (items) => items.map((v) => {
+        const info = ev[v.name] || {};
+        const via = info.redirect_only && (info.hosts || []).length
+          ? '<small class="via">only on redirect from ' + esc(info.hosts.join(", ")) + "</small>" : "";
+        return '<div class="vendor' + (v.possible ? " possible" : "") + '">' + esc(v.name) + via + "</div>";
       }).join("");
+      // The path a request takes: a solid box is something seen, a dashed one is nothing seen.
+      const hops = HOPS.map(([k, label]) => {
+        const items = lanes[k];
+        let verdict = "";
+        if (k === "waf") {
+          verdict = waf.state === "not_run"
+            ? '<div class="verdict"><span>Not tested yet. One request with attack strings shows whether a WAF blocks. Only on sites you\'re authorised to test.</span>' +
+              '<button type="button" class="btn small" data-probe>Send one test request</button></div>'
+            : '<div class="verdict"><b class="' + wafCls + '">' + esc(wafText) + "</b><span>" + esc(waf.detail || "") + "</span></div>";
+        }
+        return '<li class="hop' + (items.length ? "" : " none") + '"><h3>' + label + "</h3>" +
+          (items.length ? vendorList(items) : '<div class="none">None seen</div>') + verdict + "</li>";
+      }).join("");
+      const path = '<ol class="path" aria-label="The path a request takes to the site">' +
+        '<li class="hop end">A request from a visitor</li>' + hops +
+        '<li class="hop end">The site' + (data.status_code ? "<br>HTTP " + esc(data.status_code) : "") + "</li></ol>" +
+        (lanes.other.length ? '<div><h3 style="margin-bottom:6px" class="muted">Also seen, other infrastructure</h3>' + vendorList(lanes.other) + "</div>" : "");
 
       const dns = data.dns || {};
       const facts = [
@@ -677,86 +932,90 @@ HTML_PAGE = r"""<!doctype html>
       const rows = Object.entries(ev).flatMap(([vendor, info]) => {
         const items = info.evidence || [info];
         return items.map((item, i) => "<tr" + (i === 0 ? ' class="group-start"' : "") + ">" +
-          (i === 0 ? '<td rowspan="' + items.length + '"><b>' + esc(vendor) + '</b><br><span class="' + (info.confidence === "possible" ? "is-unknown" : "") + '" style="font-size:.8rem;color:var(--muted)">' + esc(info.confidence || "confirmed") + "</span></td>" : "") +
+          (i === 0 ? '<td rowspan="' + items.length + '"><b>' + esc(vendor) + '</b><br><span class="muted" style="font-size:.8rem">' + esc(info.confidence || "confirmed") + "</span></td>" : "") +
           '<td class="muted">' + esc(SOURCE[item.source] || item.source || "") +
             (item.host && item.host !== finalHost ? '<br><small>on ' + esc(item.host) + "</small>" : "") + "</td>" +
           "<td>" + esc(item.header) + "</td>" +
           '<td class="mono">' + esc(item.value) + (item.weight === "weak" ? '<span class="weak">weak</span>' : "") + "</td></tr>");
       }).join("");
 
-      return (data.error ? '<div class="note">' + esc(data.error) + " Results come from DNS and IP evidence only.</div>" : "") +
-        (data.dns_note ? '<div class="note">' + esc(data.dns_note) + "</div>" : "") +
-        head(headline) +
-        '<div class="lanes">' + lanesHtml + "</div>" +
-        '<div><h2>Evidence</h2>' +
-        (rows ? '<div class="table-wrap"><table><thead><tr><th>Vendor</th><th>Source</th><th>Signal</th><th>Value</th></tr></thead><tbody>' + rows + "</tbody></table></div>"
+      return head("discover", headline) +
+        (data.error ? '<p class="note">' + esc(data.error) + " Results come from DNS and IP evidence only.</p>" : "") +
+        (data.dns_note ? '<p class="note">' + esc(data.dns_note) + "</p>" : "") +
+        path +
+        '<div class="cols"><div style="flex-grow:2"><h2>Evidence</h2>' +
+        (rows ? '<div class="table-wrap"><table><thead><tr><th>Vendor</th><th>Seen in</th><th>Signal</th><th>Value</th></tr></thead><tbody>' + rows + "</tbody></table></div>"
               : '<p class="none">No header, cookie, DNS or IP signal matched a known vendor.</p>') +
-        '</div><div><h2>Request</h2><dl class="facts mono">' + facts + "</dl></div>" + testResponse(waf.response);
+        '<h2 style="margin-top:24px">The request</h2><dl class="facts mono">' + facts + "</dl>" + testResponse(waf.response) + "</div>" +
+        '<div class="aside" style="flex:0 1 300px"><h2 style="margin:0">Next, test what it lets through</h2>' +
+        "<p>Both tests send traffic the site's owner can see, and ask for your authorisation first.</p>" +
+        '<button type="button" class="run" data-go="test">Set up signature test</button>' +
+        '<button type="button" class="btn" data-go="rate">Set up rate-limit test</button></div></div>';
     }
 
-    // The --probe request's response, so a block page wafmap doesn't know can still be read.
+    // The test request's response, so a block page wafmap doesn't know can still be read.
     function testResponse(test) {
       if (!test) return "";
       const headers = Object.entries(test.headers || {}).map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("");
-      return '<details class="more"><summary>Test request response (HTTP ' + esc(test.status_code) + ")</summary>" +
-        '<dl class="facts mono" style="margin-top:10px">' + headers + "</dl>" +
-        '<p style="color:var(--muted);font-size:.85rem;margin:14px 0 4px">Page text (' + esc(test.body_chars) + " characters of body). Block pages often name the product or carry a support or incident ID.</p>" +
+      return '<details class="more" style="margin-top:20px"><summary>Test request response (HTTP ' + esc(test.status_code) + ")</summary>" +
+        '<dl class="facts mono">' + headers + "</dl>" +
+        '<p class="sub" style="margin:14px 0 4px">Page text (' + esc(test.body_chars) + " characters of body). Block pages often name the product or carry a support or incident ID.</p>" +
         '<pre class="mono" style="white-space:pre-wrap;margin:0;font-size:.85rem">' + esc(test.body_text || "(no text)") + "</pre></details>";
     }
 
-    // Extra headers, cookies and proxy from a tab's Request options.
-    const reqOpts = (p) => ({
-      headers: qs("#" + p + "-headers").value, cookie: qs("#" + p + "-cookie").value.trim(), proxy: qs("#" + p + "-proxy").value.trim(),
-    });
-    // What a result says was sent: wafmap's own TLS fingerprint, then names only, never values.
-    const optFacts = (d) => [
-      d.client_ja4 ? ["TLS fingerprint", d.client_ja4 + " (JA4" + (d.proxy ? "; a proxy that opens its own TLS connection shows the site its own)" : ")")] : null,
-      (d.extra_headers || []).length ? ["Extra headers", d.extra_headers.join(", ") + " (values not shown)"] : null,
-      (d.cookies || []).length ? ["Cookies", d.cookies.join(", ") + " (values not shown)"] : null,
-      d.proxy ? ["Proxy", d.proxy] : null,
-    ].filter(Boolean);
-
-    wire("discover", "discover", (url) => ({
-      url, user_agent: qs("#discover-ua").value.trim(), timeout: num("#discover-timeout", 5), probe: qs("#discover-probe").checked,
-      ...reqOpts("discover"),
-    }), renderDiscover);
-
     // ---- Signature gaps ----
-    let testRows = [];
     const STATUS = { BLOCKED: ["blocked", "Blocked"], PASSED: ["passed", "Got through"],
                      RATE_LIMITED: ["error", "Rate limited"], ERROR: ["error", "No answer"] };
-
     const PLACES = { query: "Query string", form: "Form body", json: "JSON body", cookie: "Cookie", header: "Referer header", path: "URL path", multipart: "Multipart upload" };
     const placeName = (p) => String(p || "query").startsWith("header:") ? String(p).slice(7) + " header" : (PLACES[p] || p);
-    let testPlaced = false;
+    // Control characters in a payload (a CRLF, say) are shown escaped, so the row reads as what was sent.
+    const shown = (p) => String(p ?? "").replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
+    const bar = (c, total) => '<span class="split" aria-hidden="true"><i style="width:' + (c.held / total) * 100 + '%;background:var(--defense)"></i>' +
+      '<i style="width:' + (c.through / total) * 100 + '%;background:var(--through)"></i><i style="width:' + (c.other / total) * 100 + '%;background:var(--idle)"></i></span>';
 
-    function testTable(filter) {
-      const rows = testRows.filter((r) => filter === "all" || r.status === filter);
-      if (!rows.length) return '<p class="none">No payloads in this view.</p>';
-      // Control characters in a payload (a CRLF, say) are shown escaped, so the row reads as what was sent.
-      const shown = (p) => String(p ?? "").replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
-      return '<div class="table-wrap"><table class="cards"><thead><tr><th>Result</th><th>Category</th><th>Payload</th>' + (testPlaced ? "<th>Sent in</th>" : "") + '<th>Response</th></tr></thead><tbody>' +
-        rows.map((r) => {
+    // One foldable row per category or technique: its name, its counts, then its payloads.
+    function group(name, c, heldWord, body, open, about) {
+      const total = Math.max(1, c.through + c.held + c.other);
+      const counts = [c.through ? '<span class="is-through">' + c.through + " got through</span>" : "",
+                      c.held ? c.held + " " + heldWord : "", c.other ? c.other + " no clear answer" : ""].filter(Boolean).join(", ");
+      return '<details class="group"' + (open ? " open" : "") + '><summary><span class="g-name">' + esc(name) + '</span><span class="g-count">' + counts + "</span>" +
+        bar(c, total) + "</summary>" + (about ? '<p class="about">' + esc(about) + "</p>" : "") + body + "</details>";
+    }
+    // Groups in three sets: the gaps first and open, then no clear answer, then everything held (folded away).
+    function grouped(groups, heldWord, noun, nounMany) {
+      const gaps = groups.filter((g) => g.c.through).sort((a, b) => b.c.through - a.c.through);
+      const unclear = groups.filter((g) => !g.c.through && g.c.other);
+      const held = groups.filter((g) => !g.c.through && !g.c.other);
+      const draw = (set, open) => '<div class="groups">' + set.map((g, i) => group(g.name, g.c, heldWord, g.body, open && i === 0, g.about)).join("") + "</div>";
+      return (gaps.length ? "<div><h2>" + plural(gaps.length, noun + " has", nounMany + " have") + " gaps</h2>" + draw(gaps, true) + "</div>" : "") +
+        (unclear.length ? "<div><h2>" + plural(unclear.length, noun, nounMany) + " got no clear answer</h2>" + draw(unclear, false) + "</div>" : "") +
+        (held.length ? '<details class="more"><summary>' + plural(held.length, noun + " was", nounMany + " were") + " " + (heldWord === "blocked" ? "fully blocked" : "held every time") +
+          "</summary>" + draw(held, false) + "</details>" : "");
+    }
+    const tally = (rows, through, held) => ({ through: rows.filter(through).length, held: rows.filter(held).length,
+                                             other: rows.filter((r) => !through(r) && !held(r)).length });
+
+    function payloadTable(rows, placed) {
+      const RANK = { PASSED: 0, BLOCKED: 1, RATE_LIMITED: 2, ERROR: 3 };
+      const sorted = rows.map((r, i) => [r, i]).sort((a, b) => ((RANK[a[0].status] ?? 9) - (RANK[b[0].status] ?? 9)) || a[1] - b[1]).map(([r]) => r);
+      return '<div class="table-wrap"><table class="cards"><thead><tr><th>Result</th><th>Payload</th>' + (placed ? "<th>Sent in</th>" : "") + '<th>Response</th></tr></thead><tbody>' +
+        sorted.map((r) => {
           const [cls, text] = STATUS[r.status] || ["error", r.status || "Error"];
-          const app = r.reached_app ? ' <span style="color:var(--through)">reached the app</span>' : "";
+          const app = r.reached_app ? ' <span class="is-through">reached the app</span>' : "";
           const code = r.http_code ? "HTTP " + r.http_code : "";
           const why = r.reason && r.reason !== code ? r.reason : "";  // only when it says more than the status
           return '<tr class="row-' + cls + '"><td class="c-result"><span class="tag ' + cls + '">' + text + "</span>" + app +
-            '</td><td class="c-cat" title="' + esc(r.cwe) + '">' + esc(catLabel(r.category)) +
+            '</td><td class="mono c-payload" title="' + esc(r.cwe) + '">' + esc(shown(r.payload_raw || r.payload_display)) +
             (r.cve ? String(r.cve).split(", ").map((c) => '<span class="cve">' + esc(c) + "</span>").join("") : "") +
-            '</td><td class="mono c-payload">' + esc(shown(r.payload_raw || r.payload_display)) +
-            (testPlaced ? '</td><td class="c-cat c-more">' + esc(placeName(r.placement)) : "") +
+            (placed ? '</td><td class="c-more">' + esc(placeName(r.placement)) : "") +
             '</td><td class="muted c-resp">' + esc(code) + (why ? (code ? "<br>" : "") + esc(why) : "") + "</td></tr>";
         }).join("") + "</tbody></table></div>";
     }
 
     function renderTest(data) {
       const s = data.summary || {};
-      // What got through comes first: those rows are the findings.
-      const RANK = { PASSED: 0, BLOCKED: 1, RATE_LIMITED: 2, ERROR: 3 };
-      testRows = (data.results || []).map((r, i) => [r, i])
-        .sort((a, b) => ((RANK[a[0].status] ?? 9) - (RANK[b[0].status] ?? 9)) || a[1] - b[1]).map(([r]) => r);
-      testPlaced = new Set(testRows.map((r) => r.placement || "query")).size > 1;
+      const all = data.results || [];
+      const placed = new Set(all.map((r) => r.placement || "query")).size > 1;
       // The server sorts JSON keys, so put placements back in their usual order.
       const ORDER = ["query", "form", "json", "cookie", "header"];
       const rank = ([p]) => (ORDER.includes(p) ? ORDER.indexOf(p) : ORDER.length);
@@ -764,7 +1023,7 @@ HTML_PAGE = r"""<!doctype html>
       const skipped = Object.entries(data.skipped_placements || {}).sort((a, b) => rank(a) - rank(b));
       // Only a comparison when the same payloads were sent in several places.
       const placeTable = ((data.placements || []).length > 1 && by.length) || skipped.length
-        ? '<div><h3 style="margin:0 0 8px;font-size:.95rem">By placement</h3><div class="table-wrap"><table class="cards"><thead><tr><th>Sent in</th><th>Blocked</th><th>Share</th></tr></thead><tbody>' +
+        ? '<div><h2>By placement</h2><div class="table-wrap"><table class="cards"><thead><tr><th>Sent in</th><th>Blocked</th><th>Share</th></tr></thead><tbody>' +
           by.map(([p, e]) => {
             // Confirmed blocks, as the headline uses; dropped connections are shown as possible.
             const pct = e.confirmed_pct === undefined ? e.blocked_pct : e.confirmed_pct;
@@ -782,22 +1041,24 @@ HTML_PAGE = r"""<!doctype html>
       let headline = !total ? "No payloads ran. Check the category selection."
         : !s.usable ? '<span class="is-unknown">No payload got a usable response.</span>'
         : s.passed
-          ? '<span class="k-through">' + esc(s.passed) + " of " + plural(s.usable, "payload") + " got through.</span> " + esc(s.blocked) + (s.blocked === 1 ? " was" : " were") + " blocked."
+          ? '<span class="k-through">' + esc(s.passed) + " of " + plural(s.usable, "payload") + " got through.</span>" + '<span class="rest">' + esc(s.blocked) + (s.blocked === 1 ? " was" : " were") + " blocked.</span>"
           : s.dropped && s.confirmed_blocked === 0
             ? '<span class="is-unknown">No payload got through, but none of the ' + esc(s.blocked) + " blocks is confirmed: each was a dropped connection.</span>"
           : '<span class="k-defense">All ' + plural(s.blocked, "payload") + " that got a response were blocked" + (s.dropped ? "; " + esc(s.dropped) + " of them only by a dropped connection" : "") + ".</span>";
-      if (s.reached_app) headline += ' <span class="k-through">' + plural(s.reached_app, "payload") + " reached the app and caused an error: it may be vulnerable.</span>";
-      if (s.dropped) headline += " " + esc(s.dropped) + " of the blocked payloads got no response while the site still answered a normal request: some WAFs block this way, so they count as possibly blocked and coverage leaves them out.";
+      if (s.reached_app) headline += ' <span class="rest k-through">' + plural(s.reached_app, "payload") + " reached the app and caused an error: it may be vulnerable.</span>";
+      if (s.dropped) headline += ' <span class="rest">' + esc(s.dropped) + " of the blocked payloads got no response while the site still answered a normal request: some WAFs block this way, so they count as possibly blocked and coverage leaves them out.</span>";
       const cov = "confirmed_coverage" in s ? s.confirmed_coverage : s.coverage;
       const waits = data.rate_limit_waits || {};
       const notes = (data.stopped ? '<p class="note">' + esc(data.stopped) + "</p>" : "") +
-        (waits.count ? '<p style="color:var(--muted);font-size:.85rem;margin:0">Waited ' + esc(waits.seconds) + " s for the site's rate limit (" + (waits.count === 1 ? "once" : esc(waits.count) + " times") + "), then sent those payloads again.</p>" : "") +
+        (waits.count ? '<p class="sub" style="margin:0">Waited ' + esc(waits.seconds) + " s for the site's rate limit (" + (waits.count === 1 ? "once" : esc(waits.count) + " times") + "), then sent those payloads again.</p>" : "") +
         (optFacts(data).length ? '<dl class="facts mono">' + optFacts(data).map(([k, v]) => "<dt>" + k + "</dt><dd>" + esc(v) + "</dd>").join("") + "</dl>" : "");
-      const sub = '<p class="sub">The normal request got HTTP ' + esc((data.baseline || {}).status_code) + ". A payload counts as blocked when it gets a block page, or a blocking status the normal request did not.</p>";
-      const filters = [["all", "All", total], ["PASSED", "Got through", s.passed], ["BLOCKED", "Blocked", s.blocked], ["ERROR", "No answer", s.errors], ["RATE_LIMITED", "Rate limited", s.rate_limited]]
-        .filter(([k, , n], i) => i < 3 || n)
-        .map(([k, l, n], i) => '<button type="button" data-filter="' + k + '" aria-pressed="' + (i === 0) + '">' + l + " (" + (n || 0) + ")</button>").join("");
-      return head(headline, sub) + notes +
+      const sub = '<p class="sub">The normal request got HTTP ' + esc((data.baseline || {}).status_code) + ". A payload counts as blocked when it gets a block page, or a blocking status the normal request did not. Got through means the WAF let the request pass. It does not mean the site is vulnerable to it.</p>";
+
+      const cats = [...new Set(all.map((r) => r.category))].map((cat) => {
+        const rows = all.filter((r) => r.category === cat);
+        return { name: catLabel(cat), c: tally(rows, (r) => r.status === "PASSED", (r) => r.status === "BLOCKED"), body: payloadTable(rows, placed) };
+      });
+      const signatures =
         '<div><div class="split" role="img" aria-label="' + esc(s.blocked) + " blocked, " + esc(s.passed) + " got through, " + esc(s.errors) + ' errors">' +
           '<i style="width:' + pct(s.blocked) + '%;background:var(--defense)"></i><i style="width:' + pct(s.passed) + '%;background:var(--through)"></i><i style="width:' + pct(other) + '%;background:var(--idle)"></i></div>' +
           '<div class="legend"><span><i class="swatch" style="background:var(--defense)"></i>Blocked <b>' + esc(s.blocked) + "</b>" + (s.dropped ? " (" + esc(s.confirmed_blocked) + " confirmed, " + esc(s.dropped) + " possibly)" : "") + "</span>" +
@@ -805,42 +1066,55 @@ HTML_PAGE = r"""<!doctype html>
           '<span><i class="swatch" style="background:var(--idle)"></i>No answer or rate limited <b>' + esc(other) + "</b></span>" +
           "<span>Coverage <b>" + esc(cov ? String(cov).toLowerCase() : "not measured") + "</b>" +
             (cov && s.usable < s.planned ? " (based on " + esc(s.usable) + " of " + esc(s.planned) + " payloads)" : "") + "</span></div></div>" +
-        placeTable +
-        '<div><div class="filters" role="group" aria-label="Filter results">' + filters + '</div><div id="test-table">' + testTable("all") + "</div></div>" +
-        renderEvasion(data);
+        placeTable + grouped(cats, "blocked", "category", "categories");
+      const evasion = renderEvasion(data);
+      const es = (data.evasion || {}).summary || {};
+      const body = !evasion ? '<div class="rpanel">' + signatures + "</div>"
+        : '<div class="rtabs" role="tablist" aria-label="Results">' +
+          '<button type="button" role="tab" data-rtab="sig" aria-selected="true">Signature test<span>' + esc(s.passed || 0) + " got through</span></button>" +
+          '<button type="button" role="tab" data-rtab="ev" aria-selected="false" tabindex="-1">Evasion<span>' +
+            (data.evasion.not_run ? "not run" : esc(es.got_through || 0) + " got through") + "</span></button></div>" +
+          '<div class="rpanel" role="tabpanel" data-rpanel="sig">' + signatures + "</div>" +
+          '<div class="rpanel" role="tabpanel" data-rpanel="ev" hidden>' + evasion + "</div>";
+      return head("test", headline, sub) + notes + body;
     }
 
-    // ---- Evasion (signatures --evasion): the second phase, shown under the signature results ----
+    // ---- Evasion (signatures --evasion): the second phase, on its own tab of the results ----
     function renderEvasion(data) {
       const ev = data.evasion, view = data.evasion_view || {};
       if (!ev) return "";
-      const title = '<h2 style="margin:0 0 4px">Evasion</h2><p class="sub" style="margin-bottom:12px">Encoded and reshaped versions of payloads the WAF confirmed blocking. Held: still blocked. Got through: the WAF let the reshaped version pass.</p>';
-      if (ev.not_run) return '<div>' + title + '<p class="note">Not run: ' + esc(ev.not_run) + "</p></div>";
+      const intro = '<p class="sub" style="margin:0">Encoded and reshaped versions of payloads the WAF confirmed blocking. Held: still blocked. Got through: the WAF let the reshaped version pass.</p>';
+      if (ev.not_run) return intro + '<p class="note">Not run: ' + esc(ev.not_run) + "</p>";
       const s = ev.summary || {};
       const cls = { through: "k-through", defense: "k-defense" }[view.kind] || "is-unknown";
       const other = (s.errors || 0) + (s.rate_limited || 0);
       const sent = s.variants_sent || 0;
       const pct = (n) => (sent ? (n / sent) * 100 : 0);
-      const notes = (view.resilience ? '<p class="sub">' + esc(view.resilience) + (s.judged ? "" : "; too few variants to judge") + ".</p>" : "") +
+      const notes = (view.resilience ? '<p class="sub" style="margin:0">' + esc(view.resilience) + (s.judged ? "" : "; too few variants to judge") + ".</p>" : "") +
         (s.reached_app ? '<p class="note">' + esc(plural(s.reached_app, "variant")) + " reached the app and caused an error in the response.</p>" : "") +
         (ev.stopped ? '<p class="note">' + esc(ev.stopped) + "</p>" : "");
       const WORD = { held: ["blocked", "Held"], got_through: ["passed", "Got through"] };
-      const shown = (p) => String(p ?? "").replace(/\r/g, "\\r").replace(/\n/g, "\\n").replace(/\t/g, "\\t");
       const RANK = { got_through: 0, held: 2 };
-      const rows = (ev.rows || []).map((r, i) => [r, i]).sort((a, b) => ((RANK[a[0].result] ?? 1) - (RANK[b[0].result] ?? 1)) || a[1] - b[1]);
-      const table = rows.length ? '<div class="table-wrap"><table class="cards"><thead><tr><th>Result</th><th>Category</th><th>Technique</th><th>Sent in</th><th>Sent as</th><th>Response</th></tr></thead><tbody>' +
-        rows.map(([r, i]) => {
+      const indexed = (ev.rows || []).map((r, i) => [r, i]);
+      const table = (rows) => '<div class="table-wrap"><table class="cards"><thead><tr><th>Result</th><th>Category</th><th>Variant</th><th>Sent in</th><th>Sent as</th><th>Response</th></tr></thead><tbody>' +
+        rows.sort((a, b) => ((RANK[a[0].result] ?? 1) - (RANK[b[0].result] ?? 1)) || a[1] - b[1]).map(([r, i]) => {
           const [tag, text] = r.dropped ? ["blocked", "Possibly held"] : WORD[r.result] || STATUS[r.status] || ["error", r.status || "Error"];
           const code = r.http_code ? "HTTP " + r.http_code : "";
           const why = r.result == null && r.reason && r.reason !== code ? r.reason : "";
           return '<tr class="row-' + tag + '"><td class="c-result"><span class="tag ' + tag + '">' + text + "</span>" +
-            (r.reached_app ? ' <span style="color:var(--through)">reached the app</span>' : "") +
-            '</td><td class="c-cat">' + esc(catLabel(r.category)) + '<br><span class="muted">' + esc(r.id) + "</span>" +
-            '</td><td class="c-cat c-more">' + esc(catLabel(r.technique)) + ' <span class="muted">' + esc(r.variant_id) + "</span>" +
-            '</td><td class="c-cat c-more">' + esc((view.sent_in || [])[i] || placeName(r.placement)) +
+            (r.reached_app ? ' <span class="is-through">reached the app</span>' : "") +
+            '</td><td class="c-more">' + esc(catLabel(r.category)) + '<br><span class="muted">' + esc(r.id) + "</span>" +
+            '</td><td class="c-more muted">' + esc(r.variant_id) +
+            '</td><td class="c-more">' + esc((view.sent_in || [])[i] || placeName(r.placement)) +
             '</td><td class="mono c-payload">' + esc(shown(r.wire_value)) +
             '</td><td class="muted c-resp">' + esc(code) + (why ? (code ? "<br>" : "") + esc(why) : "") + "</td></tr>";
-        }).join("") + "</tbody></table></div>" : '<p class="none">No variant was sent.</p>';
+        }).join("") + "</tbody></table></div>";
+      const about = Object.fromEntries((ev.techniques || []).map((t) => [t.name, t.description]));
+      const techniques = [...new Set(indexed.map(([r]) => r.technique))].map((name) => {
+        const rows = indexed.filter(([r]) => r.technique === name);
+        return { name: catLabel(name), about: about[name] || "",
+                 c: tally(rows, ([r]) => r.result === "got_through", ([r]) => r.result === "held" || r.dropped), body: table(rows) };
+      });
       const facts = [["Controls", plural(s.controls || 0, "blocked payload")],
                      ["Variants", sent + " sent of " + (s.variants_planned || 0)],
                      ["Requests", String(ev.sent_requests || 0)]];
@@ -850,43 +1124,57 @@ HTML_PAGE = r"""<!doctype html>
       // Why variants were skipped, grouped, under the count: a second <dd> for each reason.
       const why = (view.skipped || []).map((g) => '<dd><span class="muted">' + esc(g.count) + " × </span>" + esc(g.reason) + "</dd>").join("");
       if ((ev.skipped_variants || []).length) facts.push(["Skipped", plural(ev.skipped_variants.length, "variant") + (why ? "" : " (the JSON report lists why)"), why]);
-      return '<div>' + title + '<p class="headline"><span class="' + cls + '">' + esc(view.headline || "") + "</span></p>" + notes +
-        '<div style="margin-top:12px"><div class="split" role="img" aria-label="' + esc(s.held) + " held, " + esc(s.got_through) + " got through, " + esc(other) + ' no answer">' +
+      return '<div><h2 class="' + cls + '" style="font-size:1.25rem;margin:0 0 6px">' + esc(view.headline || "") + "</h2>" + intro + "</div>" + notes +
+        '<div><div class="split" role="img" aria-label="' + esc(s.held) + " held, " + esc(s.got_through) + " got through, " + esc(other) + ' no answer">' +
           '<i style="width:' + pct(s.held || 0) + '%;background:var(--defense)"></i><i style="width:' + pct(s.got_through || 0) + '%;background:var(--through)"></i><i style="width:' + pct(other) + '%;background:var(--idle)"></i></div>' +
           '<div class="legend"><span><i class="swatch" style="background:var(--defense)"></i>Held <b>' + esc(s.held || 0) + "</b></span>" +
           '<span><i class="swatch" style="background:var(--through)"></i>Got through <b>' + esc(s.got_through || 0) + "</b></span>" +
           '<span><i class="swatch" style="background:var(--idle)"></i>No answer or rate limited <b>' + esc(other) + "</b></span></div></div>" +
-        '<div style="margin-top:16px">' + table + "</div>" +
-        '<dl class="facts mono" style="margin-top:16px">' + facts.map(([k, v, more]) => "<dt>" + k + "</dt><dd>" + esc(v) + "</dd>" + (more || "")).join("") + "</dl></div>";
+        (techniques.length ? grouped(techniques, "held", "technique", "techniques") : '<p class="none">No variant was sent.</p>') +
+        '<dl class="facts mono">' + facts.map(([k, v, more]) => "<dt>" + k + "</dt><dd>" + esc(v) + "</dd>" + (more || "")).join("") + "</dl>";
     }
 
+    // The two result tabs: Signature test and Evasion.
     qs("#test-result").addEventListener("click", (e) => {
-      const b = e.target.closest("[data-filter]");
-      if (!b) return;
-      qsa("[data-filter]", qs("#test-result")).forEach((x) => x.setAttribute("aria-pressed", x === b));
-      qs("#test-table").innerHTML = testTable(b.dataset.filter);
+      const tab = e.target.closest("[data-rtab]");
+      if (!tab) return;
+      qsa("[data-rtab]", qs("#test-result")).forEach((x) => { x.setAttribute("aria-selected", x === tab); x.tabIndex = x === tab ? 0 : -1; });
+      qsa("[data-rpanel]", qs("#test-result")).forEach((p) => { p.hidden = p.dataset.rpanel !== tab.dataset.rtab; });
+    });
+    qs("#test-result").addEventListener("keydown", (e) => {
+      if (!e.target.closest("[data-rtab]") || !["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+      const other = qsa("[data-rtab]", qs("#test-result")).find((x) => x !== e.target.closest("[data-rtab]"));
+      if (other) { other.click(); other.focus(); }
     });
 
     let catalog = [];
-    function updateTestCount() {
-      const picked = qsa("#test-cats input:checked").map((i) => i.value);
-      const pool = picked.length ? catalog.filter((c) => picked.includes(c.name)) : catalog;
+    const scope = () => qs('input[name="test-scope"]:checked').value;
+    const testPlaces = () => qsa("#test-places input:checked").map((i) => i.value);
+    const pickedCats = () => qsa("#test-cats input:checked").map((i) => i.value);
+    // How many attack requests the set-up on screen sends (0 until the categories have loaded).
+    function testRequests() {
+      const pool = scope() === "picked" ? catalog.filter((c) => pickedCats().includes(c.name)) : catalog;
       const places = Math.max(1, testPlaces().length);
-      qs("#test-count").textContent = catalog.length
-        ? plural(pool.reduce((n, c) => n + c.payloads * (c.movable ? places : 1), 0), places > 1 ? "attack request" : "attack payload")
-        : "every attack payload";
+      return pool.reduce((n, c) => n + c.payloads * (c.movable ? places : 1), 0);
+    }
+    function updateTestCount() {
+      const places = Math.max(1, testPlaces().length);
+      qs("#test-count").textContent = catalog.length ? plural(testRequests(), places > 1 ? "attack request" : "attack payload") : "every attack payload";
+      qs("#test-places-count").textContent = places > 1 ? ", each payload in " + places + " places" : "";
       const evOn = qs("#test-evasion").checked;
       qs("#test-evasion-count").hidden = !evOn;
-      qs("#test-evasion-count").textContent = evOn ? ", and up to " + plural(num("#test-evasion-max", 500), "more request") + " for Evasion," : "";
+      qs("#test-evasion-count").innerHTML = evOn ? "After that, <b>up to " + esc(plural(num("#test-evasion-max", 500), "more request")) + "</b> for Evasion, only for payloads the WAF blocked." : "";
     }
+    qsa('input[name="test-scope"]').forEach((r) => r.addEventListener("change", () => { qs("#test-cats").hidden = scope() !== "picked"; updateTestCount(); }));
     qs("#test-evasion").addEventListener("change", (e) => {
       qs("#test-evasion-options").hidden = !e.target.checked;
       e.target.setAttribute("aria-expanded", e.target.checked);
       updateTestCount();
     });
     qs("#test-evasion-max").addEventListener("input", updateTestCount);
-    const testPlaces = () => qsa("#test-places input:checked").map((i) => i.value);
-    qs("#test-places").addEventListener("change", updateTestCount);
+    // At least one place stays ticked: a run with none would send nothing.
+    qs("#test-places").addEventListener("change", (e) => { if (!testPlaces().length) e.target.checked = true; updateTestCount(); });
+    qs("#test-cats").addEventListener("change", updateTestCount);
     fetch("/api/categories").then((r) => r.json()).then((data) => {
       catalog = data.categories || [];
       qs("#test-cats").innerHTML = catalog.map((c) =>
@@ -898,47 +1186,74 @@ HTML_PAGE = r"""<!doctype html>
         || '<span class="none">No technique plugins found, so Evasion has nothing to send. Run wafmap plugins update.</span>';
       updateTestCount();
     }).catch(() => { qs("#test-cats").innerHTML = '<span class="none">Could not load categories. All will run.</span>'; });
-    qs("#test-cats").addEventListener("change", updateTestCount);
 
-    wire("test", "signature test", (url) => {
-      const confirmBox = qs("#test-confirm");
-      if (!confirmBox.checked) {
-        confirmBox.focus();
-        setStatus("#test-status", "Tick the box to confirm you're authorised to send attack payloads. Nothing was sent.", "fail");
-        return null;
+    const TEST_JOB = { command: "test",
+      progress: (run, title, note) => {
+        const ev = run.phase === "evasion";
+        const step = ev ? 2 : run.done ? 1 : 0;
+        qsa("#test-steps li").forEach((li, i) => { li.dataset.state = i < step ? "done" : i === step ? "now" : "wait"; });
+        title.textContent = (ev ? "Evasion: sent " : "Sent ") + run.done + " of " + plural(run.total, ev ? "request" : "attack request");
+        note.textContent = run.waiting ? "Rate limited: waiting " + Math.round(run.waiting) + " s, as the site asked. The run carries on after the wait."
+          : !ev && run.detail ? "Now sending " + catLabel(run.detail) + " payloads." : "";
+      },
+      state: (data) => {
+        const s = data.summary || {};
+        return !s.usable ? "No usable answers" : s.passed ? s.passed + " of " + s.usable + " got through" : "All " + s.blocked + " blocked";
+      } };
+
+    qs("#test-review").addEventListener("click", () => {
+      const picked = scope() === "picked";
+      if (picked && !pickedCats().length) {
+        setStatus("#test-status", "Pick at least one category, or choose Every category. Nothing was sent.", "fail");
+        return scrollTo(0, 0);
       }
-      if (!ASSUME_YES) confirmBox.checked = false;  // Ask again for the next run.
-      return {
-        url, user_agent: qs("#test-ua").value.trim(), timeout: num("#test-timeout", 5), delay: num("#test-delay", 0),
-        only: qsa("#test-cats input:checked").map((i) => i.value).join(","), sort_by: "status",
-        placements: testPlaces().length ? testPlaces() : ["query"],
-        ...(qs("#test-evasion").checked ? {
+      setStatus("#test-status", "");
+      const evOn = qs("#test-evasion").checked;
+      const places = testPlaces().length ? testPlaces() : ["query"];
+      const body = {
+        url: site, user_agent: qs("#req-ua").value.trim(), delay: num("#test-delay", 0),
+        only: picked ? pickedCats().join(",") : "", sort_by: "status", placements: places,
+        ...(evOn ? {
           evasion: true, evasion_controls: qs("#test-evasion-controls").value,
           max_evasion_requests: num("#test-evasion-max", 500),
           techniques: qsa("#test-techniques input:checked").map((i) => i.value).join(","),
         } : {}),
-        ...reqOpts("test"), confirmed: true,
+        ...reqOpts(),
       };
-    }, renderTest, { command: "test", progress: (run) => {
-      const what = run.phase === "evasion" ? "Evasion: sent " : "Sent ";
-      const unit = run.phase === "evasion" ? "request" : "attack request";
-      return run.waiting
-        ? "Rate limited: waiting " + Math.round(run.waiting) + " s, as the site asked. " + what + run.done + " of " + plural(run.total, unit) + " so far."
-        : what + run.done + " of " + plural(run.total, unit) + "…";
-    } });
+      const count = testRequests();
+      const where = places.length > 1 ? "attack requests: each payload in " + places.map((p) => placeName(p).toLowerCase()).join(", ") + "."
+        : "attack payloads, each in the " + placeName(places[0]).toLowerCase() + ".";
+      qs("#test-steps li:last-child").hidden = !evOn;
+      qsa("#test-steps li").forEach((li, i) => { li.dataset.state = i ? "wait" : "now"; });
+      askConfirm(lastAsk.test = {
+        lines: [["1", "normal request first. If it is already blocked, wafmap stops there."],
+                [count || "All", where],
+                ...(evOn ? [["≤ " + body.max_evasion_requests, "more requests for Evasion, only for payloads the WAF blocked."]] : [])],
+        note: "You can stop the run at any time. The site's owner may see these requests in their logs.",
+        button: count ? "Send " + plural(count, places.length > 1 ? "request" : "payload") : "Send the payloads",
+        run: () => runJob("test", "signature test", body, TEST_JOB, renderTest),
+      });
+    });
 
     // ---- Rate limits ----
+    const PACES = { burst: [10, 5], slow: [2, 30] };
+    const pace = () => qs('input[name="rate-pace"]:checked').value;
     function updateRateTotal() {
       qs("#rate-total").textContent = num("#rate-rps", 10) * num("#rate-window", 5);
       qs("#rate-secs").textContent = num("#rate-window", 5);
     }
+    qsa('input[name="rate-pace"]').forEach((r) => r.addEventListener("change", () => {
+      qs("#rate-own").hidden = pace() !== "own";
+      if (PACES[pace()]) [qs("#rate-rps").value, qs("#rate-window").value] = PACES[pace()];
+      updateRateTotal();
+    }));
     ["#rate-rps", "#rate-window"].forEach((id) => qs(id).addEventListener("input", updateRateTotal));
 
     function codeColor(code, limited) {
       const c = Number(code);
       if (c === 429 || limited.includes("HTTP " + code)) return "var(--defense)";
       if (c >= 200 && c < 400) return "var(--through)";
-      if (c >= 400) return "#b4bdd6";
+      if (c >= 400) return "var(--unknown)";
       return "var(--idle)";
     }
 
@@ -949,7 +1264,7 @@ HTML_PAGE = r"""<!doctype html>
       const limitedKinds = limitedBy.map(([k]) => k);
       let headline, sub = "";
       if (s.all_failed) {
-        headline = '<span class="is-unknown">Nothing measured.</span> All ' + esc(s.responses_received) + " requests failed or timed out.";
+        headline = '<span class="is-unknown">Nothing measured.</span><span class="rest">All ' + esc(s.responses_received) + " requests failed or timed out.</span>";
       } else if (s.rate_limit_detected) {
         const from = s.limited_from_request;
         headline = from
@@ -959,10 +1274,21 @@ HTML_PAGE = r"""<!doctype html>
         sub = '<p class="sub">' + (from && !s.estimated_limit ? "About " + esc(from) + " requests got through first, counting the first one. " : "") +
           esc(s.rate_limited_requests || 0) + " of " + plural(s.responses_received || 0, "response") + (s.rate_limited_requests === 1 ? " was" : " were") + " limited" + esc(kinds) + ".</p>";
       } else if (s.stopped_by_user) {
-        headline = '<span class="k-through">No rate limiting at ' + esc(s.rps) + " requests per second in the " + Number(s.duration_seconds || 0).toFixed(1) + " s before you stopped.</span> The full run might have shown more.";
+        headline = '<span class="k-through">No rate limiting at ' + esc(s.rps) + " requests per second in the " + Number(s.duration_seconds || 0).toFixed(1) + ' s before you stopped.</span><span class="rest">The full run might have shown more.</span>';
       } else {
-        headline = '<span class="k-through">No rate limiting at ' + esc(s.rps) + " requests per second over " + esc(s.window_seconds) + " s.</span> A limit may still exist at a higher rate or over a longer time.";
+        headline = '<span class="k-through">No rate limiting at ' + esc(s.rps) + " requests per second over " + esc(s.window_seconds) + ' s.</span><span class="rest">A limit may still exist at a higher rate or over a longer time.</span>';
       }
+      // The burst in order: before limiting began, after it began, and what was never sent.
+      const sentCount = s.requests_sent ?? total, from = s.limited_from_request;
+      const before = s.rate_limit_detected && from ? Math.max(0, Math.min(from - 1, sentCount)) : sentCount;
+      const after = sentCount - before, unsent = Math.max(0, total - sentCount);
+      const share = (n) => (total ? (n / total) * 100 : 0);
+      const burst = total && !s.all_failed
+        ? '<div><div class="split" role="img" aria-label="' + before + " requests before limiting, " + after + " after it began, " + unsent + ' not sent">' +
+          '<i style="width:' + share(before) + '%;background:var(--through)"></i><i style="width:' + share(after) + '%;background:var(--defense)"></i></div>' +
+          '<div class="legend"><span><i class="swatch" style="background:var(--through)"></i>' + (after ? "Sent before limiting began" : "Sent, none limited") + " <b>" + before + "</b></span>" +
+          (after ? '<span><i class="swatch" style="background:var(--defense)"></i>Sent after limiting began <b>' + after + "</b></span>" : "") +
+          (unsent ? '<span><i class="swatch hollow"></i>Not sent <b>' + unsent + "</b></span>" : "") + "</div></div>" : "";
       const statuses = Object.entries(s.statuses || {});
       const max = Math.max(1, ...statuses.map(([, n]) => n));
       const bars = statuses.map(([code, n]) =>
@@ -985,45 +1311,46 @@ HTML_PAGE = r"""<!doctype html>
         s.stopped_by_user ? "Stopped by you: " + s.requests_sent + " of " + total + " requests were sent." : "",
         s.stopped_after_rate_limiting ? "Stopped early: " + s.stop_after_consecutive_limited + " limited responses in a row, so " + s.requests_sent + " of " + total + " planned requests were sent." : "",
         s.stopped_at_time_limit ? "Stopped at the " + s.max_runtime_seconds + " s time limit: " + s.requests_sent + " of " + total + " requests were sent. Results cover the responses received before the stop." : "",
-      ].filter(Boolean).map((t) => '<div class="note">' + esc(t) + "</div>").join("");
+      ].filter(Boolean).map((t) => '<p class="note">' + esc(t) + "</p>").join("");
       const estimate = s.estimated_limit
-        ? '<dl class="facts"><dt>Estimated limit</dt><dd><b>' + esc(s.estimated_limit) + ".</b>" +
-          (s.estimate_note ? '<br><span style="color:var(--muted)">' + esc(s.estimate_note) + "</span>" : "") + "</dd></dl>"
+        ? '<div class="estimate"><small>Estimated limit</small><b>' + esc(cap(String(s.estimated_limit))) + "</b>" +
+          (s.estimate_note ? "<p>" + esc(s.estimate_note) + "</p>" : "") + "</div>"
         : "";
-      return head(headline, sub) + estimate + notes +
-        '<div class="cols"><div><h2>Responses by status</h2><div class="bars">' + (bars || '<p class="none">No responses.</p>') + "</div>" +
-        (advertised.length ? '<h2 style="margin-top:20px">Rate-limit headers</h2><p style="color:var(--muted);font-size:.85rem;margin:0 0 6px">What the site advertises. A limit here is not proof it was enforced.</p><dl class="facts mono">' +
+      return head("rate", headline, sub) + burst + estimate + notes +
+        '<div class="cols"><div><h2>Answers by status</h2><div class="bars">' + (bars || '<p class="none">No responses.</p>') + "</div>" +
+        (advertised.length ? '<h2 style="margin-top:24px">What the site says about its limit</h2><p class="sub" style="margin:0 0 8px">A header is what the site advertises. A limit here is not proof it was enforced.</p><dl class="facts mono">' +
           advertised.map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v.first === v.last ? v.first : v.first + " then " + v.last) + "</dd>").join("") + "</dl>" : "") +
-        '</div><div><h2>Run</h2><dl class="facts">' + facts + "</dl></div></div>";
+        '</div><div><h2>The run</h2><dl class="facts">' + facts + "</dl></div></div>";
     }
 
-    wire("rate", "rate-limit test", (url) => {
+    const RATE_JOB = { command: "rate-limit",
+      progress: (run, title) => { title.textContent = "Sent " + run.done + " of " + plural(run.total, "request"); },
+      state: (data) => {
+        const s = data.summary || {};
+        return s.all_failed ? "Nothing measured" : s.rate_limit_detected
+          ? (s.limited_from_request ? "Limited from request " + s.limited_from_request : "Limiting detected") : "No limit seen";
+      } };
+
+    qs("#rate-review").addEventListener("click", () => {
+      const fail = (id, message) => { qs(id).focus(); setStatus("#rate-status", message, "fail"); };
       const windowSecs = num("#rate-window", 5);
-      if (windowSecs < 1 || windowSecs > 60) {
-        qs("#rate-window").focus();
-        setStatus("#rate-status", "Set For (s) between 1 and 60.", "fail");
-        return null;
-      }
+      if (windowSecs < 1 || windowSecs > 60) return fail("#rate-window", "Set the seconds between 1 and 60.");
       const rps = num("#rate-rps", 10);
-      if (rps < 1 || rps > 50) {
-        qs("#rate-rps").focus();
-        setStatus("#rate-status", "Set Requests / s between 1 and 50.", "fail");
-        return null;
-      }
-      const confirmBox = qs("#rate-confirm");
-      if (!confirmBox.checked) {
-        confirmBox.focus();
-        setStatus("#rate-status", "Tick the box to confirm you're authorised to send this load. Nothing was sent.", "fail");
-        return null;
-      }
-      if (!ASSUME_YES) confirmBox.checked = false;  // Ask again for the next run.
+      if (rps < 1 || rps > 50) return fail("#rate-rps", "Set requests a second between 1 and 50.");
+      setStatus("#rate-status", "");
       const c = qs("#rate-concurrency").value.trim();
-      return {
-        url, method: qs("#rate-method").value, rps, window: windowSecs,
-        timeout: num("#rate-timeout", 5), concurrency: c ? Number(c) : null,
-        ...reqOpts("rate"), confirmed: true,
-      };
-    }, renderRate, { command: "rate-limit", progress: (run) => "Sent " + run.done + " of " + plural(run.total, "request") + "…" });
+      const body = { url: site, method: qs("#rate-method").value, rps, window: windowSecs, concurrency: c ? Number(c) : null, ...reqOpts() };
+      askConfirm(lastAsk.rate = {
+        lines: [["1", "first request. If it is refused, nothing else is sent."],
+                [rps * windowSecs, body.method + " requests: " + rps + " a second for " + windowSecs + " s. That is real load on the site."]],
+        note: "Every request identifies itself as wafmap, and you can stop the run at any time. It stops by itself once five answers in a row are limited.",
+        button: "Send " + plural(rps * windowSecs, "request"),
+        run: () => runJob("rate", "rate-limit test", body, RATE_JOB, renderRate),
+      });
+    });
+
+    go("start", false);
+    qs("#site-url").focus({ preventScroll: true });
   </script>
 </body>
 </html>
@@ -1122,18 +1449,10 @@ def run_discover(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-_REQUEST_FIELDS = """<div class="field w-wide"><label for="{p}-headers">Extra headers</label><textarea id="{p}-headers" rows="2" spellcheck="false" autocomplete="off" placeholder="Authorization: Bearer ...&#10;X-Api-Key: ..."></textarea><span class="hint">One per line, as Name: value. Sent only to the target's host. Values are not saved in reports.</span></div>
-              <div class="field w-ua"><label for="{p}-cookie">Cookies</label><input id="{p}-cookie" spellcheck="false" autocomplete="off" placeholder="session=...; theme=dark"></div>
-              <div class="field w-ua"><label for="{p}-proxy">Proxy</label><input id="{p}-proxy" spellcheck="false" autocomplete="off" placeholder="http://127.0.0.1:8080 (Burp, ZAP)"></div>"""
-
-
 def page_html(assume_yes: bool = False) -> str:
     page = (HTML_PAGE.replace("{{GUI_USER_AGENT}}", GUI_USER_AGENT).replace("{{VERSION}}", __version__)
             .replace("{{WEBSITE_URL}}", WEBSITE_URL))
-    page = page.replace("{{ASSUME_YES}}", "1" if assume_yes else "")
-    for prefix in ("discover", "test", "rate"):
-        page = page.replace("{{REQUEST_FIELDS:" + prefix + "}}", _REQUEST_FIELDS.replace("{p}", prefix))
-    return page
+    return page.replace("{{ASSUME_YES}}", "1" if assume_yes else "")
 
 
 def request_options(command: str, payload: Dict[str, Any]) -> RequestOptions:
