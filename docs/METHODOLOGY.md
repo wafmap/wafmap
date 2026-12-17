@@ -18,7 +18,7 @@ In each case wafmap names the other host. If you are authorised to test it, run 
 
 wafmap is a script and doesn't pretend to be a browser. Its User-Agent names it unless you set another, and its other headers and its TLS handshake are those of a Python program. Bot protection may flag or block it for that before a WAF rule or a rate limit is reached. The result then describes the bot protection, and either way it applies to a non-browser client.
 
-In releases after 1.4.1, wafmap names its own TLS fingerprint for an `https://` site, so its requests can be told apart in the site's logs. The value is the [JA4](https://github.com/FoxIO-LLC/ja4) of the TLS client hello wafmap sends. It is shown as "TLS fingerprint" in the terminal, the web UI and the HTML report, and as `client_ja4` at the end of the JSON export. `signatures` and `rate-limit` show it before they ask to continue.
+From 1.4.2, wafmap names its own TLS fingerprint for an `https://` site, so its requests can be told apart in the site's logs. The value is the [JA4](https://github.com/FoxIO-LLC/ja4) of the TLS client hello wafmap sends. It is shown as "TLS fingerprint" in the terminal, the web UI and the HTML report, and as `client_ja4` at the end of the JSON export. `signatures` and `rate-limit` show it before they ask to continue.
 
 - **What it is for.** Many WAFs and CDNs log a JA4 for each client. Search the logs for the value to find the run, or exempt it from bot rules for the length of a test, so the result describes the WAF.
 - **Nothing is sent to work it out.** wafmap writes the client hello into memory with the same TLS settings its requests use and reads the fingerprint from that.
