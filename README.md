@@ -145,7 +145,7 @@ Useful options:
 | `-d` | `discover` | Show raw headers, cookies, DNS answers and the probe's response |
 | `-p` | `discover` | Send one test request to see whether a WAF blocks it |
 | `-i FILE` | `discover` | Check every site in FILE (one per line, `#` for comments, `-` for standard input), one row per site. Passive only, so no `--probe` |
-| `-u random` | `discover`, `signatures` | Send a real browser User-Agent instead of the default, which names wafmap and its version (`wafmap-1.4.1`) |
+| `-u random` | `discover`, `signatures` | Send a real browser User-Agent instead of the default, which names wafmap, its version and its website (`wafmap/1.4.1 (https://wafmap.com)`) |
 | `--only SQL_Injection,XSS_INLINE` | `signatures` | Run only these attack categories |
 | `--delay 2` | `signatures` | Pause 2 s between payloads, for sites that rate-limit |
 | `--source bundled` | `signatures`, `plugins list` | Use only the plugins that came with this wafmap version (and `--plugins` folders), not downloaded ones, so a run matches anyone else's on the same version |

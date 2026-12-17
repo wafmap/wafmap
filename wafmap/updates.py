@@ -312,9 +312,9 @@ def _read_regular_file(folder: Path, rel: str, limit: int) -> bytes:
 
 
 def _user_agent() -> str:
-    from wafmap import __version__
+    from wafmap import user_agent
 
-    return f"wafmap/{__version__}"
+    return user_agent()
 
 
 # ---- Updating ----

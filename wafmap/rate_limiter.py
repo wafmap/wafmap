@@ -120,7 +120,7 @@ def _rate(value: float) -> str:
 def _identifying_user_agent() -> str:
     from . import user_agent
 
-    return user_agent("rate-limit test")
+    return user_agent()
 
 
 # Always sent, so the target's operators can tell what the traffic was. Not configurable.

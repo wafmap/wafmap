@@ -691,12 +691,13 @@ def test_every_default_user_agent_carries_the_version():
 
     version = wafmap.__version__
 
-    assert gui.resolve_user_agent(None) == f"wafmap-{version} (web UI)"
-    assert gui.resolve_user_agent("  ") == f"wafmap-{version} (web UI)"
+    own = f"wafmap/{version} (https://wafmap.com)"
+    assert gui.resolve_user_agent(None) == own
+    assert gui.resolve_user_agent("  ") == own
     assert gui.resolve_user_agent("my-scanner") == "my-scanner"
-    assert rate_limiter._identifying_user_agent() == f"wafmap-{version} (rate-limit test)"
+    assert rate_limiter._identifying_user_agent() == own
     page = create_app().test_client().get("/").get_data(as_text=True)
-    assert page.count(f'placeholder="wafmap-{version} (web UI), random or your own"') == 2
+    assert page.count(f'placeholder="{own}, random or your own"') == 2
     assert "{{GUI_USER_AGENT}}" not in page
 
 

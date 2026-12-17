@@ -79,7 +79,7 @@ def test_rate_limiter_counts_429_and_reports_headers(monkeypatch):
     assert summary["timeout_seconds"] == 7
     assert summary["worker_threads"] == 2
     assert session.headers["User-Agent"] == rate_limiter.RATE_LIMIT_USER_AGENT
-    assert rate_limiter.RATE_LIMIT_USER_AGENT.startswith("wafmap-")
+    assert rate_limiter.RATE_LIMIT_USER_AGENT.startswith("wafmap/")
     assert summary["requests_sent"] == 4
     assert summary["first_status"] == 200
 

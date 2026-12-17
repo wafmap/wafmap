@@ -11,6 +11,6 @@ PROJECT_URL = "https://github.com/wafmap/wafmap"  # source code and issues
 WEBSITE_URL = "https://wafmap.com"
 
 
-def user_agent(context: str = "") -> str:
-    """wafmap's own User-Agent, always with the version: "wafmap-1.0.0" or "wafmap-1.0.0 (web UI)"."""
-    return f"wafmap-{__version__}" + (f" ({context})" if context else "")
+def user_agent() -> str:
+    """wafmap's own User-Agent, the same wherever wafmap names itself: "wafmap/1.0.0 (https://wafmap.com)"."""
+    return f"wafmap/{__version__} ({WEBSITE_URL})"

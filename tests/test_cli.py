@@ -178,7 +178,7 @@ def test_cli_default_user_agent_is_wafmap_with_the_version():
     import wafmap
     from wafmap import cli as cli_module
 
-    assert cli_module.get_user_agent(None) == f"wafmap-{wafmap.__version__}"
+    assert cli_module.get_user_agent(None) == f"wafmap/{wafmap.__version__} (https://wafmap.com)"
 
 
 def _list_discovery(cli_module, monkeypatch, seen=None):
@@ -216,7 +216,7 @@ def test_discover_list_checks_every_site_once_and_saves_csv_and_json(monkeypatch
     assert result.exit_code == 0, result.output
     assert sorted(url for url, _, _ in seen) == ["https://a.test", "https://b.test", "https://c.test"]
     assert all(probe is False for _, probe, _ in seen)
-    assert all(ua and ua.startswith("wafmap-") for _, _, ua in seen)
+    assert all(ua and ua.startswith("wafmap/") for _, _, ua in seen)
     assert "Cloudflare" in result.output and "AWS WAF" in result.output and "no answer" in result.output
     assert "No vendor seen" in result.output
 

@@ -37,7 +37,7 @@ from . import signature_tests as sigtest
 from . import evasion
 from . import WEBSITE_URL, __version__, user_agent as wafmap_user_agent
 
-GUI_USER_AGENT = wafmap_user_agent("web UI")
+GUI_USER_AGENT = wafmap_user_agent()
 
 DEFAULT_TIMEOUT = 5
 
@@ -146,6 +146,7 @@ HTML_PAGE = r"""<!doctype html>
     .field.w-wide { flex: 1 1 100%; }
     .field .hint { color: var(--muted); font-size: .75rem; }
     .field.w-ua input { width: 260px; }
+    .field.w-agent input { width: 420px; }  /* room for wafmap's own User-Agent in the placeholder */
     .field.w-num input { width: 92px; }
     .check { display: flex; gap: 9px; align-items: flex-start; cursor: pointer; padding: 6px 0; }
     .check input { accent-color: var(--signal); width: 16px; height: 16px; margin: 2px 0 0; }
@@ -328,7 +329,7 @@ HTML_PAGE = r"""<!doctype html>
           <details class="more">
             <summary>Request options</summary>
             <div class="options">
-              <div class="field w-ua"><label for="discover-ua">User-Agent</label><input id="discover-ua" placeholder="{{GUI_USER_AGENT}}, random or your own"></div>
+              <div class="field w-ua w-agent"><label for="discover-ua">User-Agent</label><input id="discover-ua" placeholder="{{GUI_USER_AGENT}}, random or your own"></div>
               <div class="field w-num"><label for="discover-timeout">Timeout (s)</label><input id="discover-timeout" type="number" min="1" max="120" value="5"></div>
               {{REQUEST_FIELDS:discover}}
             </div>
@@ -382,7 +383,7 @@ HTML_PAGE = r"""<!doctype html>
           <details class="more">
             <summary>Request options</summary>
             <div class="options">
-              <div class="field w-ua"><label for="test-ua">User-Agent</label><input id="test-ua" placeholder="{{GUI_USER_AGENT}}, random or your own"></div>
+              <div class="field w-ua w-agent"><label for="test-ua">User-Agent</label><input id="test-ua" placeholder="{{GUI_USER_AGENT}}, random or your own"></div>
               <div class="field w-num"><label for="test-timeout">Timeout (s)</label><input id="test-timeout" type="number" min="1" max="120" value="5"></div>
               <div class="field w-num"><label for="test-delay">Delay (s)</label><input id="test-delay" type="number" min="0" max="10" step="0.5" value="0" title="Pause between payloads, for sites that rate-limit"></div>
               {{REQUEST_FIELDS:test}}

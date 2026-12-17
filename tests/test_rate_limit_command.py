@@ -192,7 +192,8 @@ def test_rate_limit_prompt_names_user_agent_and_early_stop(monkeypatch):
 
     result = CliRunner().invoke(cli_module.cli, ["rate-limit", "example.com"], input="n\n")
 
-    assert "(rate-limit test)" in result.output
+    assert f'identify themselves as "{cli_module.RATE_LIMIT_USER_AGENT}"' in result.output
+    assert cli_module.RATE_LIMIT_USER_AGENT.endswith(" (https://wafmap.com)")
     assert "stops early after 5 limited responses in a row" in result.output
     assert "Nothing more is sent if the first request is refused" in result.output
 
@@ -210,7 +211,7 @@ def test_rate_limit_prints_result_sections(monkeypatch):
             "throughput_rps": 9.5, "worker_threads": 20, "rate_limited_requests": 5,
             "rate_limited_percentage": 38.5, "rate_limit_detected": True,
             "rate_limit_headers": {"retry-after": "10"}, "stopped_after_rate_limiting": True,
-            "stop_after_consecutive_limited": 5, "user_agent": "wafmap-0.0.0 (rate-limit test)",
+            "stop_after_consecutive_limited": 5, "user_agent": "wafmap/0.0.0 (https://wafmap.com)",
             "window_seconds": 5, "first_status": 200, "error": None,
             "limited_by": {"HTTP 429": 5}, "limited_from_request": 9, "limited_after_seconds": 0.8,
             "limited_first_by": "HTTP 429",
