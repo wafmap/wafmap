@@ -978,6 +978,7 @@ HTML_PAGE = r"""<!doctype html>
         ...optFacts(data),
       ].map(([k, v]) => "<dt>" + k + "</dt><dd>" + esc(v) + "</dd>").join("");
       const notes = [
+        s.rate_limit_detected && s.limited_note ? s.limited_note : "",
         s.errors_from_request && !s.all_failed ? "Requests started failing from request " + s.errors_from_request + ". The site may be dropping connections to limit you, or it is overloaded." : "",
         s.stopped_by_user ? "Stopped by you: " + s.requests_sent + " of " + total + " requests were sent." : "",
         s.stopped_after_rate_limiting ? "Stopped early: " + s.stop_after_consecutive_limited + " limited responses in a row, so " + s.requests_sent + " of " + total + " planned requests were sent." : "",

@@ -21,6 +21,8 @@ In each case wafmap names the other host. If you are authorised to test it, run 
 - **Confirmed:** one strong signal, or two different weak ones.
 - **Possible:** anything less. Treat it as a lead to check, not a finding.
 
+With `--probe`, the second request carries a few strings any WAF ruleset should flag. A known block page, or HTTP 403, 406 or 501 that the normal request didn't get, means **blocked**. HTTP 429, or HTTP 502, 503 or 504 without a known block page, is **inconclusive**: the site rate-limited the client or was unavailable, which says nothing about its rules. Anything else is **not blocked**.
+
 A CDN is never reported as a WAF unless its block page is seen.
 
 ## Testing payloads (`signatures`)
@@ -90,7 +92,7 @@ Evasion asks a second question after the signature run: when the WAF blocks a pa
 
 ## Rate limits (`rate-limit`)
 
-`rate-limit` sends one first request, then requests at a fixed rate (at most 50 per second, for at most 60 seconds). If the first request is already refused, fails, or gets HTTP 405 (the address doesn't accept that method), nothing can be measured and the burst is not sent. A response counts as limited when it is a 429, a known block page, or a 403 or 503 that the first request didn't get. Rate-limit headers the site advertises are reported as information only: an advertised limit is not proof that it is enforced.
+`rate-limit` sends one first request, then requests at a fixed rate (at most 50 per second, for at most 60 seconds). If the first request is already refused, fails, or gets HTTP 405 (the address doesn't accept that method), nothing can be measured and the burst is not sent. A response counts as limited when it is a 429, a known block page, or a 403 or 503 that the first request didn't get. A 503 is also what an overloaded site sends: when 503 is the only sign and no `Retry-After` or rate-limit header came with it, the result says it may be an overload and not a limit, and a slower run tells the two apart. Rate-limit headers the site advertises are reported as information only: an advertised limit is not proof that it is enforced.
 
 ## Which CVE test content wafmap publishes
 

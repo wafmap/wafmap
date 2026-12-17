@@ -45,6 +45,9 @@ GENERIC_BLOCK_STATUSES = {403, 406, 501}
 # Statuses that mean the normal request itself was refused by something in front of, or in,
 # the application: a WAF or bot protection wafmap can't name from the response alone.
 REFUSED_STATUSES = GENERIC_BLOCK_STATUSES | {401, 429, 451}
+# The test request got one of these without a known block page: a gateway or the site failing, or
+# a WAF that blocks this way. It can't be told which, so the verdict is inconclusive.
+UNAVAILABLE_STATUSES = {502, 503, 504}
 
 HeaderSets = Union[Mapping[str, str], Sequence[Mapping[str, str]]]
 
@@ -666,6 +669,13 @@ def assess_waf(
         verdict = _verdict(INCONCLUSIVE, f"test request returned HTTP {test.status_code}, normal request "
                            f"HTTP {baseline.status_code}: the site rate-limited this client, so whether a WAF "
                            "would have blocked the attack strings can't be told", status_code=test.status_code)
+    elif test.status_code in UNAVAILABLE_STATUSES:
+        # Some WAFs answer a block this way, but so does a site that is failing: not proof either way.
+        same = " too" if baseline.status_code == test.status_code else ""
+        verdict = _verdict(INCONCLUSIVE, f"test request returned HTTP {test.status_code}, normal request "
+                           f"HTTP {baseline.status_code}{same}: the site, or something in front of it, was unavailable "
+                           "or overloaded, so whether a WAF blocked the attack strings can't be told. Try again later",
+                           status_code=test.status_code)
     elif test.status_code in GENERIC_BLOCK_STATUSES:
         page = server_error_page(test)
         if page:

@@ -1442,3 +1442,26 @@ def test_probe_is_sent_when_the_site_only_added_or_dropped_www(monkeypatch):
     verdict = assess_waf(baseline, session=session, probe=True)
 
     assert len(session.calls) == 1 and verdict["state"] == "blocked"
+
+
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_probe_answered_with_an_unavailable_status_is_inconclusive(monkeypatch, status):
+    _use_plugins(monkeypatch, _BLOCK_PLUGINS)
+
+    verdict = assess_waf(_page(200), session=_ProbeSession(_probe_response(status)), probe=True)
+
+    assert verdict["state"] == "inconclusive" and verdict["status_code"] == status
+    assert "unavailable or overloaded" in verdict["detail"] and verdict["probe_sent"] is True
+
+
+def test_probe_answered_with_a_known_block_page_on_503_is_still_blocked(monkeypatch):
+    _use_plugins(monkeypatch, _BLOCK_PLUGINS)
+    session = _ProbeSession(_probe_response(503, b"<title>Attention Required! | Cloudflare</title>"))
+
+    assert assess_waf(_page(200), session=session, probe=True)["vendor"] == "Cloudflare"
+
+
+def test_probe_answered_with_an_application_error_is_not_blocked(monkeypatch):
+    _use_plugins(monkeypatch, _BLOCK_PLUGINS)
+
+    assert assess_waf(_page(200), session=_ProbeSession(_probe_response(500)), probe=True)["state"] == "not_blocked"

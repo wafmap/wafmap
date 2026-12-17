@@ -728,7 +728,7 @@ def _request_strip(summary: Dict[str, Any]) -> str:
 
 
 def _generate_rate_limit_html(data: Dict[str, Any]) -> str:
-    from .rate_limiter import estimate_limit, estimate_note
+    from .rate_limiter import estimate_limit, estimate_note, limited_note
 
     summary = data.get("summary") or {}
     if summary.get("error"):
@@ -747,6 +747,9 @@ def _generate_rate_limit_html(data: Dict[str, Any]) -> str:
     if summary.get("errors_from_request") and not summary.get("all_failed"):
         notes += _note(_e(f"Requests started failing from request {summary['errors_from_request']}. The site may be "
                           "dropping connections to limit you, or it is overloaded."))
+    overload = summary["limited_note"] if "limited_note" in summary else limited_note(summary)
+    if overload and summary.get("rate_limit_detected"):
+        notes += _note(_e(overload))
     html = _intro(data.get("target"), _e(head), _e(lead), cls)
 
     guess = summary.get("estimated_limit") or estimate_limit(summary)

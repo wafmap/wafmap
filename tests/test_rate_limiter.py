@@ -284,3 +284,21 @@ def test_rate_limiter_stops_when_the_address_does_not_take_the_method(monkeypatc
 
     assert "HTTP 405" in summary["error"] and "doesn't accept POST requests" in summary["error"]
     assert summary["requests_sent"] == 0 and len(session.calls) == 1
+
+
+def test_a_503_with_no_rate_limit_header_is_flagged_as_a_possible_overload(monkeypatch):
+    summary = _run(monkeypatch, _FakeSession([200, 200, 503], headers=lambda n: {}), rps=6)
+
+    assert summary["rate_limit_detected"] is True and set(summary["limited_by"]) == {"HTTP 503"}
+    assert summary["limited_note"] == rate_limiter.OVERLOAD_NOTE
+
+
+@pytest.mark.parametrize("statuses, headers", [
+    ([200, 429], lambda n: {}),                       # a 429 says "rate limit" by itself
+    ([200, 503], lambda n: {"Retry-After": "5"}),     # the 503 came with a rate-limit header
+    ([200, 200], lambda n: {}),                       # nothing limited
+])
+def test_other_rate_limit_results_carry_no_overload_note(monkeypatch, statuses, headers):
+    summary = _run(monkeypatch, _FakeSession(statuses, headers=headers), rps=4)
+
+    assert summary["limited_note"] is None

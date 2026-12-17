@@ -12,8 +12,11 @@ the confirmed rate.
 
 A response counts as limited when it is HTTP 429, a known block page, or a
 403 or 503 the first request did not get (nginx answers 503 by default, AWS
-WAF rate rules 403). Rate-limit headers are reported as information: a site
-can advertise a limit without enforcing it at the tested rate.
+WAF rate rules 403). A 503 is also what an overloaded site sends, so when it
+is the only evidence and no rate-limit header came with it, the summary's
+`limited_note` says the result may be an overload instead. Rate-limit headers
+are reported as information: a site can advertise a limit without enforcing
+it at the tested rate.
 
 This module prints nothing: progress goes to on_progress.
 """
@@ -56,6 +59,19 @@ MAX_BODY_CHARS = 64 * 1024
 
 ESTIMATE_NOTE = ("An estimate from one burst: the site may count over a longer period. A slower, longer run "
                  "(for example 1 request per second for 30 s) shows whether it does.")
+
+
+OVERLOAD_NOTE = ("The only sign of a limit was HTTP 503, which a site also sends when it is overloaded or down, "
+                 "and no Retry-After or rate-limit header came with it. This may be the site failing under the "
+                 "burst and not a rate limit: a slower run tells them apart.")
+
+
+def limited_note(summary: dict) -> Optional[str]:
+    """OVERLOAD_NOTE when a 503 with no rate-limit header is all the evidence of a limit; else None."""
+    kinds = set(summary.get("limited_by") or {})
+    if kinds != {"HTTP 503"} or summary.get("advertised_limits") or summary.get("rate_limit_headers"):
+        return None
+    return OVERLOAD_NOTE
 
 
 def estimate_note(summary: dict) -> Optional[str]:
@@ -345,4 +361,5 @@ def test_rate_limiter(
     }
     result["estimated_limit"] = estimate_limit(result)
     result["estimate_note"] = estimate_note(result)
+    result["limited_note"] = limited_note(result)
     return result

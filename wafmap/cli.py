@@ -30,6 +30,7 @@ from .discovery import (
 from .rate_limiter import (
     estimate_limit,
     estimate_note,
+    limited_note,
     MAX_RPS,
     MAX_RUNTIME_SECONDS,
     RATE_LIMIT_USER_AGENT,
@@ -1363,6 +1364,9 @@ def _print_rate_limit_result(summary: dict) -> None:
         how = ", ".join(f"{n} x {kind}" for kind, n in limited_by.items())
         ui.paragraph(f"{limited} of {received} responses ({summary.get('rate_limited_percentage', 0)}%) were "
                      f"limited: {how}.")
+        overload = summary["limited_note"] if "limited_note" in summary else limited_note(summary)
+        if overload:
+            ui.paragraph(overload, style={"fg": ui.CAUTION})
         estimate = summary.get("estimated_limit") or estimate_limit(summary)
         if estimate:
             ui.rows([("Estimated limit", click.style(estimate + ".", bold=True))])
