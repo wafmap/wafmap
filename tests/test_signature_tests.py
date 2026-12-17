@@ -870,3 +870,27 @@ def test_a_405_only_on_the_payload_is_still_an_answer():
     site = _FlakySite([405], normal=[200])
     run = signature_tests.run_signature_test("https://site.test/", _plugins(1), site)
     assert run["rows"][0]["status"] == "PASSED" and run["rows"][0]["reason"] == "HTTP 405"
+
+
+def _certificate_error():
+    """The exception requests raises when the certificate isn't trusted, built the way it arrives."""
+    import ssl
+
+    from urllib3.exceptions import MaxRetryError, SSLError as Urllib3SSLError
+
+    cause = ssl.SSLCertVerificationError(1, "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed")
+    return requests.exceptions.SSLError(MaxRetryError(None, "/", Urllib3SSLError(cause)))
+
+
+def test_a_certificate_this_machine_rejects_is_an_error_not_a_possible_block():
+    verdict = signature_tests.classify_no_response(_certificate_error(), 5)
+    assert verdict["status"] == "ERROR" and "certificate was not accepted" in verdict["reason"]
+    assert "basis" not in verdict and not verdict.get("dropped")
+
+
+def test_other_tls_failures_and_resets_still_count_as_dropped():
+    # A WAF that resets the connection during or after the handshake shows up as these.
+    for exc in (requests.exceptions.SSLError("EOF occurred in violation of protocol"),
+                requests.ConnectionError("Connection reset by peer")):
+        verdict = signature_tests.classify_no_response(exc, 5)
+        assert verdict["status"] == "BLOCKED" and verdict["basis"] == "dropped"

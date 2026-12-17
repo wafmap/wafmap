@@ -57,6 +57,7 @@ This module prints nothing.
 """
 
 import re
+import ssl
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -338,9 +339,32 @@ def _as_fetch_result(resp) -> FetchResult:
                        headers=headers, header_chain=[headers], body=(resp.text or "")[:MAX_BODY_CHARS])
 
 
+def _certificate_rejected(exc: BaseException) -> bool:
+    """Did the request fail because this machine doesn't trust the certificate it was shown? That
+    is a problem on wafmap's side of the connection (an expired or self-signed certificate, an
+    intercepting proxy whose CA isn't trusted), never a WAF dropping a payload."""
+    seen = set()
+    stack = [exc]
+    while stack:
+        item = stack.pop()
+        if not isinstance(item, BaseException) or id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(item):
+            return True
+        stack.extend([item.__cause__, item.__context__, getattr(item, "reason", None), *item.args])
+    return False
+
+
+CERTIFICATE_REASON = ("the site's certificate was not accepted (expired, self-signed, or an intercepting "
+                      "proxy whose certificate this machine doesn't trust)")
+
+
 def _no_response_reason(exc: Exception, timeout: int) -> str:
     if isinstance(exc, requests.Timeout):
         return f"no response within {timeout} s"
+    if _certificate_rejected(exc):
+        return CERTIFICATE_REASON
     if isinstance(exc, requests.ConnectionError):
         return "connection failed or was reset (some WAFs block this way)"
     return "request failed"
@@ -351,10 +375,13 @@ def classify_no_response(exc: Exception, timeout: int) -> dict:
     A payload that got no response. A connection the site closed or reset is how
     some WAFs and IPSes block (ModSecurity's drop action, F5, Fortinet): that
     counts as blocked, marked dropped, until recheck_site() says the site itself
-    went down. A timeout says nothing either way, so it stays an error.
+    went down. A timeout says nothing either way, so it stays an error, and so
+    does a certificate this machine didn't accept: the request never left.
     """
     if isinstance(exc, requests.exceptions.ProxyError):  # the proxy failed, not the site
         return {"status": ERROR, "reason": "the proxy failed", "vendor": None, "reached_app": False}
+    if _certificate_rejected(exc):  # this machine refused the certificate: the payload was never sent
+        return {"status": ERROR, "reason": CERTIFICATE_REASON, "vendor": None, "reached_app": False}
     if isinstance(exc, requests.ConnectionError) and not isinstance(exc, requests.Timeout):
         return {"status": BLOCKED, "reason": "connection closed or reset without a response (dropped)",
                 "vendor": None, "reached_app": False, "dropped": True, "basis": "dropped"}
