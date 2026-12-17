@@ -17,6 +17,11 @@ REQUESTS_CA_BUNDLE works), `http://` proxies (absolute-form targets, CONNECT for
 credentials), timeouts, and requests' own exception types, so callers classify failures the same
 way. What it can't do: an `https://` proxy (TLS to the proxy itself); `can_send_exactly()` says
 so before anything is sent. Each request uses its own connection.
+
+The TLS setup is urllib3's own (`_tls_context`), the one every other request of the run gets, so
+the site sees the same TLS client hello from a variant as from the signature run. Some WAFs and
+bot managers score a client by that hello; a variant sent with another one could be held, or let
+through, for the hello and not for what the variant changed.
 """
 import http.client
 import os
@@ -35,6 +40,12 @@ try:
 except ImportError:  # pragma: no cover - very old urllib3 layouts
     from urllib3.response import HTTPResponse  # type: ignore
     from urllib3._collections import HTTPHeaderDict  # type: ignore
+from urllib3.util.ssl_ import create_urllib3_context
+
+try:
+    from urllib3.util.ssl_ import ALPN_PROTOCOLS
+except ImportError:  # pragma: no cover - urllib3 has had it since 1.26
+    ALPN_PROTOCOLS = ["http/1.1"]
 
 EXACT_ATTR = "wafmap_exact"
 
@@ -68,6 +79,28 @@ def _cafile(verify) -> Optional[str]:
         return None
 
 
+def _tls_context(cafile: Optional[str]) -> ssl.SSLContext:
+    """
+    The TLS settings urllib3 gives the run's other requests, with certificate and host name checks
+    always on. Built by urllib3's own function, not copied, so the two can't drift apart;
+    tests/test_exact_send_tls.py compares the hello each path really sends.
+    """
+    context = create_urllib3_context()
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.check_hostname = True  # urllib3 1.26 leaves it off and checks the name itself
+    if cafile and os.path.isdir(cafile):  # requests accepts a folder of CA certificates too
+        context.load_verify_locations(capath=cafile)
+    elif cafile:
+        context.load_verify_locations(cafile=cafile)
+    else:
+        context.load_default_certs()
+    try:
+        context.set_alpn_protocols(ALPN_PROTOCOLS)  # urllib3 sets it when it wraps the socket
+    except NotImplementedError:  # pragma: no cover - a TLS library without ALPN; urllib3 skips it too
+        pass
+    return context
+
+
 class ExactAdapter(BaseAdapter):
     """Sends marked requests through http.client; hands every other request to `delegate`."""
 
@@ -99,10 +132,7 @@ class ExactAdapter(BaseAdapter):
                 raise requests.exceptions.SSLError("certificate checks can't be turned off", request=request)
             cafile = _cafile(verify)
             try:
-                if cafile and os.path.isdir(cafile):  # requests accepts a folder of CA certificates too
-                    context = ssl.create_default_context(capath=cafile)
-                else:
-                    context = ssl.create_default_context(cafile=cafile)
+                context = _tls_context(cafile)
                 if cert:
                     context.load_cert_chain(*(cert if isinstance(cert, tuple) else (cert,)))
             except OSError as exc:  # ssl.SSLError is an OSError too
