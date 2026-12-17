@@ -3,8 +3,8 @@
 Rate-limit probe. One first request, then a paced burst.
 
 The first request follows redirects to find the real address, and must not
-already be blocked or failing: otherwise nothing can be measured and the run
-stops there. It also stops when that address is on another host than the one
+already be blocked, failing, or answered with HTTP 405 (the address doesn't
+take that method): otherwise nothing can be measured and the run stops there. It also stops when that address is on another host than the one
 named (other than the same name with or without "www."; see scope.py): the
 burst is only ever sent to the site that was named. The burst then goes
 straight to that address, redirects not followed, so the target gets exactly
@@ -134,7 +134,10 @@ def _first_request(session, url: str, method: str, timeout: int, match_block) ->
                 "status_code": code, "final_url": final_url, "redirected": True}
     block = match_block(_fetch_result(resp))
     error = None
-    if block or code in UNUSABLE_FIRST or code >= 500:
+    if code == 405 and not block:
+        error = (f"The first request got HTTP 405: this address doesn't accept {method} requests, so rate "
+                 "limiting can't be measured. Nothing else was sent. Try the other method (GET or POST).")
+    elif block or code in UNUSABLE_FIRST or code >= 500:
         why = f"{block[0]} block page" if block else f"HTTP {code}"
         error = (f"The first request was already refused ({why}), so rate limiting can't be measured. "
                  "Nothing else was sent. The site may be blocking this User-Agent or your network, "

@@ -26,7 +26,10 @@ sends each payload and classifies the response:
   again after that wait, up to RETRIES_PER_PAYLOAD times; only a payload still
   refused counts as rate limited. After STOP_AFTER_RATE_LIMITED in a row the run
   stops.
-- ERROR: a timeout, a request that could not be sent, or a 5xx.
+- ERROR: a timeout, a request that could not be sent, a 5xx, or HTTP 405 where
+  the normal request got 405 too (the address doesn't take that kind of
+  request, whatever it carries). A site whose normal request gets a server
+  error or 405 can still be tested: what it blocks counts, the rest are errors.
 
 The client check: after many attack payloads some WAFs refuse the client as a
 whole, by IP or session, and every later payload would then look blocked. After
@@ -38,8 +41,9 @@ ERROR and the run stops.
 Placement: a payload that goes in a query parameter (most of them) can also be
 sent in a form body, a JSON body, a cookie and the Referer header, each as its
 own row. Each extra placement gets its own normal request first: a placement
-whose normal request is already refused is skipped, and the others are judged
-against their own normal request. Payloads whose plugin fixes where they go
+whose normal request is already refused, or that the site doesn't accept at
+all (HTTP 405, a server error), is skipped, and the others are judged against
+their own normal request. Payloads whose plugin fixes where they go
 (a header such as User-Agent, the path, a POST body) are sent once, as defined.
 
 Scope: a payload is never sent to another site (see scope.py). If the normal
@@ -321,7 +325,9 @@ def placement_baseline(session, url: str, placement: str, timeout: int) -> dict:
         return {"status_code": code, "skip": "its normal request was rate limited (HTTP 429)"}
     if code in BLOCK_STATUSES:
         return {"status_code": code, "skip": f"its normal request was already refused (HTTP {code})"}
-    if 500 <= code < 600:  # e.g. a site that doesn't take POST: every payload would only be an error
+    if code == 405:  # the site doesn't take POST here: a payload's 405 would say nothing about the payload
+        return {"status_code": code, "skip": "the site doesn't accept this kind of request here (HTTP 405)"}
+    if 500 <= code < 600:  # every payload would only be an error
         return {"status_code": code, "skip": f"its normal request got a server error (HTTP {code})"}
     return {"status_code": code, "skip": None}
 
@@ -486,6 +492,10 @@ def classify(resp, plugin: dict, baseline_status: Optional[int], match_block=Non
     if code in statuses:
         return {"status": BLOCKED, "reason": f"HTTP {code}", "vendor": None, "reached_app": False,
                 "basis": "status"}
+    if code == 405 and baseline_status == 405:
+        # The address refuses this kind of request for everyone: not the perimeter letting a payload pass.
+        return {"status": ERROR, "reason": "HTTP 405, as for the normal request: the site doesn't accept this "
+                "kind of request here", "vendor": None, "reached_app": False}
     app_error = _app_error(getattr(resp, "text", ""), match.get("error_signatures"))
     if app_error:
         return {"status": PASSED, "reason": f'response contains "{app_error}"',

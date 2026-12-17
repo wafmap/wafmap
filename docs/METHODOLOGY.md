@@ -25,7 +25,7 @@ A CDN is never reported as a WAF unless its block page is seen.
 
 ## Testing payloads (`signatures`)
 
-Before any payload, wafmap sends a **normal request** with a harmless value (`q=wafmap`). If that is already refused, the run stops: refusing everything says nothing about signatures. With `--placement`, each extra placement (form body, JSON body, cookie, Referer header) gets its own normal request first, and a placement that is already refused is skipped.
+Before any payload, wafmap sends a **normal request** with a harmless value (`q=wafmap`). If that is already refused, the run stops: refusing everything says nothing about signatures. With `--placement`, each extra placement (form body, JSON body, cookie, Referer header) gets its own normal request first, and a placement that is already refused, or that the site doesn't accept at all (HTTP 405, or a server error), is skipped.
 
 Each payload then gets one verdict:
 
@@ -37,7 +37,7 @@ Each payload then gets one verdict:
 | **Got through** | Any other answer: the perimeter didn't refuse it | — |
 | **Reached app** | Got through, and the response contains an error the plugin names (for example a SQL error), so the payload reached the application | — |
 | **Rate limited** | HTTP 429 that isn't a block page. With a short `Retry-After`, wafmap waits and sends the payload again | — |
-| **No answer** | A timeout, a proxy failure, a redirect to another host, a dropped connection whose normal request also failed, or a refusal while the site was refusing wafmap's normal request too (the client check below) | — |
+| **No answer** | A timeout, a proxy failure, a redirect to another host, a dropped connection whose normal request also failed, a refusal while the site was refusing wafmap's normal request too (the client check below), or HTTP 405 where the normal request got 405 as well (the address doesn't accept that kind of request, whatever it carries) | — |
 
 A dropped connection is weaker evidence than a block page: some WAFs and IPSes block this way, but a site that is struggling drops connections too. That is why wafmap re-checks the site after every drop. If the normal request fails as well, or gets a server error (5xx) that the first normal request didn't, the site has stopped responding, and after three such payloads in a row the run stops instead of counting the outage as blocks.
 
@@ -90,7 +90,7 @@ Evasion asks a second question after the signature run: when the WAF blocks a pa
 
 ## Rate limits (`rate-limit`)
 
-`rate-limit` sends one first request, then requests at a fixed rate (at most 50 per second, for at most 60 seconds). A response counts as limited when it is a 429, a known block page, or a 403 or 503 that the first request didn't get. Rate-limit headers the site advertises are reported as information only: an advertised limit is not proof that it is enforced.
+`rate-limit` sends one first request, then requests at a fixed rate (at most 50 per second, for at most 60 seconds). If the first request is already refused, fails, or gets HTTP 405 (the address doesn't accept that method), nothing can be measured and the burst is not sent. A response counts as limited when it is a 429, a known block page, or a 403 or 503 that the first request didn't get. Rate-limit headers the site advertises are reported as information only: an advertised limit is not proof that it is enforced.
 
 ## Which CVE test content wafmap publishes
 

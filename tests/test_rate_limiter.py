@@ -276,3 +276,11 @@ def test_rate_limiter_never_sends_the_burst_to_another_host(monkeypatch):
     assert "another host (login.example.net)" in summary["error"] and "Nothing else was sent" in summary["error"]
     assert summary["requests_sent"] == 0 and len(session.calls) == 1
     assert summary["redirected"] is True and summary["rate_limit_detected"] is False
+
+
+def test_rate_limiter_stops_when_the_address_does_not_take_the_method(monkeypatch):
+    session = _FakeSession([405], first=405)
+    summary = _run(monkeypatch, session, method="POST")
+
+    assert "HTTP 405" in summary["error"] and "doesn't accept POST requests" in summary["error"]
+    assert summary["requests_sent"] == 0 and len(session.calls) == 1

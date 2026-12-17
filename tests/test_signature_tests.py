@@ -837,3 +837,36 @@ def test_a_client_check_still_rate_limited_or_unanswered_counts_as_refused():
         run = signature_tests.run_signature_test("https://site.test/", _plugins(2), site)
         assert [row["status"] for row in run["rows"]] == ["ERROR", "ERROR"]
         assert f"({what})" in run["stopped"]
+
+
+def test_a_placement_the_site_does_not_accept_is_skipped_not_counted_as_got_through():
+    class NoPost:
+        """Answers GET normally and refuses every POST with 405, harmless or not."""
+        def get(self, url, params=None, timeout=5, headers=None):
+            return _Answer(200)
+
+        def post(self, url, data=None, json=None, timeout=5):
+            return _Answer(405)
+
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(3), NoPost(),
+                                             placements=["query", "form", "json"])
+    assert set(run["skipped_placements"]) == {"form", "json"}
+    assert "HTTP 405" in run["skipped_placements"]["json"]
+    assert [row["placement"] for row in run["rows"]] == ["query"] * 3 and run["planned"] == 3
+
+
+def test_an_address_that_answers_405_to_everything_gives_errors_not_got_through():
+    # A POST-only address: the normal GET gets 405, and so does every payload the WAF lets pass.
+    site = _FlakySite([403, 405, 405], normal=[405])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(3), site)
+    assert [row["status"] for row in run["rows"]] == ["BLOCKED", "ERROR", "ERROR"]
+    assert "doesn't accept this kind of request" in run["rows"][1]["reason"]
+    summary = signature_tests.summarize(run["rows"], run["planned"])
+    assert (summary["passed"], summary["confirmed_blocked"], summary["usable"]) == (0, 1, 1)
+
+
+def test_a_405_only_on_the_payload_is_still_an_answer():
+    # The normal request got 200, so a 405 is the site's answer to this request, as before.
+    site = _FlakySite([405], normal=[200])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(1), site)
+    assert run["rows"][0]["status"] == "PASSED" and run["rows"][0]["reason"] == "HTTP 405"
