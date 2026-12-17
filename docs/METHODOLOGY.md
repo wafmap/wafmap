@@ -45,6 +45,8 @@ A dropped connection is weaker evidence than a block page: some WAFs and IPSes b
 
 **The client check.** After many attack payloads some WAFs refuse the client as a whole, by IP or session. Every later payload would then look blocked, whatever it carried. After ten confirmed blocks in a row, and once more after the last payload, wafmap sends its normal request again. If the site refuses that too, the blocks since the last good answer say nothing about their payloads: they are reported as errors and left out of coverage, and the run stops. Try again later, with `--delay` between payloads. While the site keeps answering the normal request, blocks keep their verdict.
 
+**Large responses.** wafmap reads at most 1 MB of each response body, counted after decompression, in `signatures`, its Evasion phase and `rate-limit` (`discover` reads 64 KB). A site that answers with a very large or endless page can't stall a run or exhaust its memory. Block pages are matched in the first 64 KB, as before; an application error that only appears after the first megabyte of a page is not seen, so that payload counts as got through without **reached app**.
+
 ### Coverage
 
 Coverage is the share of payloads with a usable answer (blocked or got through) that were **confirmed** blocked: 80% or more is HIGH, 50% or more MEDIUM, otherwise LOW. Possible blocks count as answered but not as blocked. Rate-limited payloads and payloads with no answer don't count either way, and the report says how many payloads coverage rests on.

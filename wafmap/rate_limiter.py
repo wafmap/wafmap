@@ -32,6 +32,7 @@ from typing import Any, Callable, Dict, List, Optional
 import requests
 
 from . import scope
+from .body_limit import bounded_bodies
 from .discovery import FetchResult, block_page_matcher, describe_request_error
 
 # Guard-rails (see README, "wafmap rate-limit"):
@@ -182,8 +183,15 @@ def test_rate_limiter(
     RATE_LIMIT_USER_AGENT. The run stops after STOP_AFTER_CONSECUTIVE_LIMITED
     limited responses in a row, or at MAX_RUNTIME_SECONDS. should_stop is
     checked before each request; once it returns True nothing more is sent
-    and the summary has "stopped_by_user" set.
+    and the summary has "stopped_by_user" set. No response body is read past
+    body_limit.MAX_READ_BYTES.
     """
+    session = session or requests.Session()
+    with bounded_bodies(session):
+        return _measure(url, method, rps, window, timeout, concurrency, on_progress, session, should_stop)
+
+
+def _measure(url, method, rps, window, timeout, concurrency, on_progress, session, should_stop) -> Dict[str, Any]:
     method = method.upper()
     if method not in {"GET", "POST"}:
         raise ValueError(f"Unsupported method: {method}")
@@ -195,7 +203,6 @@ def test_rate_limiter(
     total_requests = rps * window
     interval = 1 / rps
     max_workers = concurrency if concurrency is not None else max(1, rps * 2)
-    session = session or requests.Session()
     session.headers.update({"User-Agent": RATE_LIMIT_USER_AGENT})
     if hasattr(session, "mount"):
         # One pooled connection per worker, so workers don't keep reopening connections.

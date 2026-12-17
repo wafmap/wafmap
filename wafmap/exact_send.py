@@ -34,6 +34,8 @@ import requests
 from requests.adapters import BaseAdapter, HTTPAdapter
 from requests.utils import select_proxy
 
+from wafmap import body_limit
+
 try:
     from urllib3 import HTTPResponse
     from urllib3._collections import HTTPHeaderDict
@@ -196,7 +198,9 @@ class ExactAdapter(BaseAdapter):
         response = HTTPAdapter.build_response(self, request, resp)
         try:
             if not stream:
-                response.content  # read it all now, then close: each exact request has its own connection
+                # Read now (up to the limit every test request has), then close: each exact request
+                # has its own connection.
+                body_limit.read_bounded(response)
         except requests.RequestException as exc:
             conn.close()
             if isinstance(exc, requests.ConnectionError):  # what requests raises for a body cut short

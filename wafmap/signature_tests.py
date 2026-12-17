@@ -67,6 +67,7 @@ from urllib.parse import urlsplit
 import requests
 
 from . import plugin_schema, scope
+from .body_limit import bounded_bodies
 from .discovery import FetchResult, block_page_matcher, match_block_page
 from .scope import redirects_within  # noqa: F401  (used here, and by evasion.py through this module)
 
@@ -666,6 +667,12 @@ def run_signature_test(
      "skipped_placements": {placement: reason}}.
     If the baseline is blocked or fails, rows is empty and baseline["error"] says why.
     """
+    with bounded_bodies(session):  # no response body is read past body_limit.MAX_READ_BYTES
+        return _run(url, plugins, session, timeout, on_progress, should_stop, delay, on_wait, placements,
+                    on_planned)
+
+
+def _run(url, plugins, session, timeout, on_progress, should_stop, delay, on_wait, placements, on_planned) -> dict:
     placements = list(placements or ["query"])
     delay = max(0.0, min(float(delay or 0), MAX_DELAY))
     hosts: Set[str] = set()

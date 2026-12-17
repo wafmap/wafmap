@@ -36,6 +36,7 @@ import requests
 from wafmap import evasion_transforms as et
 from wafmap import exact_send
 from wafmap import scope
+from wafmap.body_limit import bounded_bodies
 from wafmap import signature_tests as sig
 from wafmap.plugin_schema import name_key
 
@@ -267,7 +268,7 @@ def run_evasion(
         return _not_run(result, f"it needs up to {planned} requests, more than the limit of {max_requests}; "
                                 f"raise the limit to {planned}, or narrow it with fewer categories or techniques")
     normal_status = (signature_result.get("baseline") or {}).get("status_code")
-    with exact_send.exact_sending(session):
+    with exact_send.exact_sending(session), bounded_bodies(session):
         return _send_plan(url, session, timeout, delay, plan, result, normal_status, on_progress, should_stop,
                           on_wait, max_requests)
 
