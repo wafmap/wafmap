@@ -111,7 +111,8 @@ def test_variants_go_to_the_redirected_address_and_never_through_a_redirect(serv
 
 def test_variants_are_never_sent_to_another_host_the_normal_request_is_redirected_to(serve):
     """The site sends its normal request on to a login page on another host (here the same server
-    under another name): the phase doesn't run, and that host never receives a variant."""
+    under another name): neither phase sends anything more, and that host never receives a payload
+    or a variant."""
     def handler(request):
         host = request["headers"].get("host", "")
         if host.startswith("localhost"):

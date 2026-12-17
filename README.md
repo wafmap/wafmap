@@ -214,9 +214,11 @@ A WAF rule only buys time until the server is patched. A blocked request doesn't
 
 ## Reading the results
 
+- **Only the site you name is tested.** If the site redirects to another host (anything but the same name with or without `www.`), wafmap sends no payloads, burst or test request there. It names the host, and you can run wafmap against that address if you are authorised to test it.
 - **Blocked** means the WAF, or something in front of the site, refused the payload. It doesn't prove the application is safe: another payload, placement or encoding might get through.
 - **Got through** means the payload reached the site without being refused. It doesn't prove the application is vulnerable, only that the perimeter didn't stop it.
 - **Reached app** means the application answered with an error that matches the attack, so the payload got all the way to it. Look at these first.
+- **A blocked client is not a blocked payload.** After many payloads some WAFs refuse the client outright. After ten confirmed blocks in a row, and after the last payload, wafmap sends its normal request again. If that is refused too, the blocks since the last good answer are reported as errors, left out of coverage, and the run stops.
 - **Dropped:** some WAFs block by closing the connection instead of answering. After each dropped connection wafmap sends the normal request again. If the site answers it, the payload counts as *possibly blocked*. If the site doesn't answer that either, it has gone down: the payload is reported as no answer, and after three in a row the run stops.
 - **Confirmed blocked** means a block page or a blocking status the normal request didn't get. Possible blocks are counted as blocked but shown separately.
 - **Coverage** (HIGH, MEDIUM or LOW) is the share of answered payloads that were confirmed blocked: 80% or more is HIGH, 50% or more is MEDIUM. Possible blocks count as answered but not as blocked. Payloads that errored or were rate-limited don't count either way.

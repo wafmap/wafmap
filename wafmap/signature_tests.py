@@ -42,27 +42,28 @@ whose normal request is already refused is skipped, and the others are judged
 against their own normal request. Payloads whose plugin fixes where they go
 (a header such as User-Agent, the path, a POST body) are sent once, as defined.
 
-Scope: a payload is never sent to another site. Redirects are followed only to
-the hosts the normal request reached (the target and its own redirects, such as
-example.com to www.example.com); any other redirect ends there and the payload
-counts as ERROR. Plugins can't set Host or the headers that frame a request.
+Scope: a payload is never sent to another site (see scope.py). If the normal
+request ends on another host than the one named (other than the same name with
+or without "www."), nothing more is sent and baseline["error"] says so. A
+payload's own redirects are followed only within the named site; any other
+redirect ends there and the payload counts as ERROR. Plugins can't set Host or
+the headers that frame a request.
 
 This module prints nothing.
 """
 
 import re
 import time
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
 import requests
-from urllib3.util import parse_url
 
-from . import plugin_schema
+from . import plugin_schema, scope
 from .discovery import FetchResult, block_page_matcher, match_block_page
+from .scope import redirects_within  # noqa: F401  (used here, and by evasion.py through this module)
 
 BLOCKED = "BLOCKED"
 PASSED = "PASSED"
@@ -417,15 +418,24 @@ def _not_the_payload(rows: List[dict]) -> None:
 
 
 def baseline_request(session, url: str, timeout: int, hosts: Optional[Set[str]] = None) -> dict:
-    """One normal request, so payload results can be compared with it. `hosts` gets every host it reached."""
+    """One normal request, so payload results can be compared with it. `hosts` gets the hosts of the
+    named site it reached (the name given, with or without "www."). If it ended on another host,
+    "error" says so and "elsewhere" names that host: payloads are only sent to the site named."""
     try:
         resp = session.get(url, params={DEFAULT_PARAM: BASELINE_VALUE}, timeout=timeout)
     except requests.RequestException as exc:
         return {"status_code": None, "blocked": False,
                 "error": f"The normal request to {url} failed: {_no_response_reason(exc, timeout)}."}
     if hosts is not None:
-        hosts.update(_hosts([url] + [getattr(r, "url", "") for r in getattr(resp, "history", None) or []]
-                            + [getattr(resp, "url", "")]))
+        reached = _hosts([url] + [getattr(r, "url", "") for r in getattr(resp, "history", None) or []]
+                         + [getattr(resp, "url", "")])
+        hosts.update(h for h in reached if scope.same_site(_host(url), h))
+    final_url = str(getattr(resp, "url", "") or url)
+    elsewhere = scope.elsewhere(url, final_url)
+    if elsewhere:
+        return {"status_code": resp.status_code, "blocked": False, "vendor": None, "elsewhere": elsewhere,
+                "error": scope.elsewhere_note(elsewhere, "payloads"),
+                "final_url": _without_baseline_param(final_url)}
     block = match_block_page(_as_fetch_result(resp))
     code = resp.status_code
     blocked = bool(block) or code in BLOCK_STATUSES or code == 429
@@ -439,7 +449,7 @@ def baseline_request(session, url: str, timeout: int, hosts: Optional[Set[str]] 
                  "nothing. The site may be blocking this User-Agent or your network: try the "
                  "User-Agent \"random\" for a real browser one, or check that you can reach the site.")
     return {"status_code": code, "blocked": blocked, "vendor": block[0] if block else None, "error": error,
-            "final_url": _without_baseline_param(str(getattr(resp, "url", "") or url))}
+            "final_url": _without_baseline_param(final_url)}
 
 
 def _without_baseline_param(url: str) -> str:
@@ -449,66 +459,11 @@ def _without_baseline_param(url: str) -> str:
     return parts._replace(query="&".join(pairs)).geturl()
 
 
-def _host(url: str) -> str:
-    try:
-        return (urlsplit(url or "").hostname or "").lower()
-    except ValueError:
-        return ""
-
-
-def _client_url(url: str) -> Optional[str]:
-    """The URL as the HTTP client (urllib3) will send it, or None if it can't parse it."""
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
-        return None
-    try:
-        return parse_url(url).url
-    except ValueError:  # urllib3's LocationParseError is a ValueError
-        return None
-
-
-def _client_host(url: str) -> str:
-    try:
-        return (parse_url(url).host or "").lower().strip("[]")
-    except ValueError:
-        return ""
-
-
-def _hosts(urls: Iterable[str]) -> Set[str]:
-    return {h for h in (_host(u) for u in urls) if h}
-
-
-@contextmanager
-def redirects_within(session, hosts: Set[str]):
-    """
-    While active, the session follows a redirect only to a host in `hosts`: the
-    target and the hosts its own normal request was redirected to. A payload is
-    never sent on to another site. A redirect elsewhere ends the chain there, and
-    the 3xx response carries `wafmap_offsite` (the URL it pointed to).
-    """
-    original = getattr(session, "get_redirect_target", None)
-    if original is None or not hosts:  # a test double, or nothing to compare with
-        yield
-        return
-
-    def get_redirect_target(resp):
-        location = original(resp)
-        if not location:
-            return location
-        where = urljoin(resp.url, location)
-        checked = _client_url(where)
-        # The host is read the way the HTTP client reads it (urllib3), and must agree with
-        # urllib.parse: a Location such as "http://other\\@target/" reads differently in the
-        # two, so it is treated as another site. The client gets back the URL checked here.
-        if checked is None or _client_host(checked) not in hosts or _host(checked) != _client_host(checked):
-            resp.wafmap_offsite = where
-            return None
-        return checked
-
-    session.get_redirect_target = get_redirect_target
-    try:
-        yield
-    finally:
-        del session.get_redirect_target
+# The host helpers live in scope.py; these names are kept for the modules that use them from here.
+_host = scope.host
+_client_url = scope.client_url
+_client_host = scope.client_host
+_hosts = scope.hosts
 
 
 def classify(resp, plugin: dict, baseline_status: Optional[int], match_block=None) -> dict:

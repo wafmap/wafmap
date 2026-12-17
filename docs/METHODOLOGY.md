@@ -4,6 +4,16 @@ This note explains what wafmap's results mean, how each verdict is reached, and 
 
 wafmap tests from the outside. It sends ordinary HTTP requests from your machine and judges each answer. It never sees the WAF's configuration or logs, so every result describes one site, from one place, at one time.
 
+## Only the site you name
+
+Test traffic goes to the site you name and nowhere else. A site often redirects its bare name to the same name with `www.`, or the other way round: wafmap treats those two as one site. Any other host is another site, even one of the same organisation, such as a login service, a shop on its own name or a country site.
+
+- **`signatures`** and its Evasion phase: if the normal request ends on another host, no payload is sent and the run says where the site redirected. A payload that is itself redirected to another host is not followed there, and counts as no answer.
+- **`rate-limit`**: if the first request ends on another host, the burst is not sent.
+- **`discover --probe`**: if the site redirected to another host, the test request is not sent, and the result is inconclusive.
+
+In each case wafmap names the other host. If you are authorised to test it, run wafmap against that address.
+
 ## Finding the vendors (`discover`)
 
 `discover` sends one request (two with `--probe`) and looks at response headers, cookies, DNS CNAMEs and the edge's IP ranges. Each signal comes from a detection plugin and is either strong or weak. Vendor plugins live in the wafmap Hub and cite the vendor documentation or public fingerprint behind each signal; their regular expressions are limited so that no plugin can make `discover` hang.
@@ -27,7 +37,7 @@ Each payload then gets one verdict:
 | **Got through** | Any other answer: the perimeter didn't refuse it | — |
 | **Reached app** | Got through, and the response contains an error the plugin names (for example a SQL error), so the payload reached the application | — |
 | **Rate limited** | HTTP 429 that isn't a block page. With a short `Retry-After`, wafmap waits and sends the payload again | — |
-| **No answer** | A timeout, a proxy failure, a redirect to another site, a dropped connection whose normal request also failed, or a refusal while the site was refusing wafmap's normal request too (the client check below) | — |
+| **No answer** | A timeout, a proxy failure, a redirect to another host, a dropped connection whose normal request also failed, or a refusal while the site was refusing wafmap's normal request too (the client check below) | — |
 
 A dropped connection is weaker evidence than a block page: some WAFs and IPSes block this way, but a site that is struggling drops connections too. That is why wafmap re-checks the site after every drop. If the normal request fails as well, or gets a server error (5xx) that the first normal request didn't, the site has stopped responding, and after three such payloads in a row the run stops instead of counting the outage as blocks.
 

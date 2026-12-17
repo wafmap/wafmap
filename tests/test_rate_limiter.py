@@ -266,3 +266,13 @@ def test_estimate_note_is_hidden_once_the_run_was_already_slowest():
     assert estimate_note({**limited, "rps": 10}) == ESTIMATE_NOTE
     assert estimate_note({**limited, "rps": 1}) is None  # already the slower run it would suggest
     assert estimate_note({"rate_limit_detected": False, "rps": 10}) is None
+
+
+def test_rate_limiter_never_sends_the_burst_to_another_host(monkeypatch):
+    # The first request ends on a login page elsewhere: that host must not get a burst.
+    session = _FakeSession([200], first_url="https://login.example.net/signin")
+    summary = _run(monkeypatch, session, rps=5)
+
+    assert "another host (login.example.net)" in summary["error"] and "Nothing else was sent" in summary["error"]
+    assert summary["requests_sent"] == 0 and len(session.calls) == 1
+    assert summary["redirected"] is True and summary["rate_limit_detected"] is False

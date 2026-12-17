@@ -1418,3 +1418,27 @@ def test_by_placement_is_only_shown_when_payloads_were_moved():
     base = {"command": "signatures", "target": "https://site.test", "summary": summary, "results": []}
     assert "By placement" not in report.render_html_report({**base, "placements": ["query"]})
     assert "By placement" in report.render_html_report({**base, "placements": ["query", "form"]})
+
+
+def test_probe_is_not_sent_when_the_site_redirected_to_another_host(monkeypatch):
+    _use_plugins(monkeypatch, _BLOCK_PLUGINS)
+    session = _ProbeSession(_probe_response(403))
+    baseline = FetchResult(url="https://login.example.net/signin", status_code=200, headers={},
+                           redirects=["https://example.com/"])
+
+    verdict = assess_waf(baseline, session=session, probe=True)
+
+    assert session.calls == [] and verdict["probe_sent"] is False
+    assert verdict["state"] == "inconclusive"
+    assert "no test request was sent" in verdict["detail"] and "another host (login.example.net)" in verdict["detail"]
+
+
+def test_probe_is_sent_when_the_site_only_added_or_dropped_www(monkeypatch):
+    _use_plugins(monkeypatch, _BLOCK_PLUGINS)
+    session = _ProbeSession(_probe_response(403, b"<title>Attention Required! | Cloudflare</title>"))
+    baseline = FetchResult(url="https://www.example.com/", status_code=200, headers={},
+                           redirects=["https://example.com/"])
+
+    verdict = assess_waf(baseline, session=session, probe=True)
+
+    assert len(session.calls) == 1 and verdict["state"] == "blocked"

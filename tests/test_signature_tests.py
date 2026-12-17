@@ -559,6 +559,8 @@ def redirect_site():
     seen = []
 
     class Handler(BaseHTTPRequestHandler):
+        start_to = "127.0.0.1"  # where /start redirects; a test may change it
+
         def do_GET(self):
             parts = urlsplit(self.path)
             q = parse_qs(parts.query).get("q", [""])[0]
@@ -566,7 +568,7 @@ def redirect_site():
             seen.append((host.split(":")[0], parts.path, q))
             port = self.server.server_address[1]
             if parts.path == "/start":                      # the typed name redirects, like example.com -> www
-                return self._redirect(f"http://127.0.0.1:{port}/?{parts.query}")
+                return self._redirect(f"http://{type(self).start_to}:{port}/?{parts.query}")
             if q == "offsite":
                 return self._redirect(f"http://elsewhere.invalid:{port}/catch?q={q}")
             if q == "tricky":  # urllib.parse reads host 127.0.0.1 here, the HTTP client elsewhere.invalid
@@ -589,30 +591,55 @@ def redirect_site():
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield server.server_address[1], seen
+    yield server.server_address[1], seen, Handler
     server.shutdown()
 
 
-def test_payload_redirects_are_followed_only_within_the_target(redirect_site):
-    port, seen = redirect_site
-    plugin = {"name": "REDIRECTS", "payloads": [{"id": "off", "payload": "offsite"},
-                                               {"id": "tricky", "payload": "tricky"},
-                                               {"id": "same", "payload": "same"},
-                                               {"id": "plain", "payload": "plain"}]}
+_REDIRECT_PLUGIN = {"name": "REDIRECTS", "payloads": [{"id": "off", "payload": "offsite"},
+                                                      {"id": "tricky", "payload": "tricky"},
+                                                      {"id": "same", "payload": "same"},
+                                                      {"id": "plain", "payload": "plain"}]}
+
+
+def test_payload_redirects_are_followed_only_within_the_named_site(redirect_site, monkeypatch):
+    import socket
+
+    port, seen, handler = redirect_site
+    handler.start_to = "www.site.test"  # the name given redirects to itself with "www.": the same site
+    real = socket.getaddrinfo
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, *a, **kw: real(
+        "127.0.0.1" if host in ("site.test", "www.site.test") else host, *a, **kw))
     session = requests.Session()
     session.trust_env = False
 
-    result = signature_tests.run_signature_test(f"http://localhost:{port}/start", [plugin], session, timeout=5)
+    result = signature_tests.run_signature_test(f"http://site.test:{port}/start", [_REDIRECT_PLUGIN], session,
+                                                timeout=5)
 
+    assert result["baseline"]["error"] is None
     rows = {row["id"]: row for row in result["rows"]}
     assert rows["off"]["status"] == "ERROR" and "elsewhere.invalid" in rows["off"]["reason"]
     assert rows["off"]["http_code"] == 302
     assert rows["tricky"]["status"] == "ERROR" and rows["tricky"]["http_code"] == 302
     assert rows["same"]["status"] == "PASSED" and rows["same"]["http_code"] == 200
     assert rows["plain"]["status"] == "PASSED"
-    assert ("127.0.0.1", "/landing", "same") in seen              # same-site redirect followed
+    assert ("www.site.test", "/landing", "same") in seen          # same-site redirect followed
     assert not any(path == "/catch" for _, path, _ in seen)       # the other site never got the payload
     assert "get_redirect_target" not in vars(session)             # the session is left as it was
+
+
+def test_a_site_that_redirects_to_another_host_gets_no_payloads(redirect_site):
+    # localhost redirects its normal request to 127.0.0.1: another host name, so another site.
+    port, seen, _ = redirect_site
+    session = requests.Session()
+    session.trust_env = False
+
+    result = signature_tests.run_signature_test(f"http://localhost:{port}/start", [_REDIRECT_PLUGIN], session,
+                                                timeout=5)
+
+    assert result["rows"] == [] and result["baseline"]["elsewhere"] == "127.0.0.1"
+    assert "another host (127.0.0.1)" in result["baseline"]["error"]
+    assert "run wafmap against it" in result["baseline"]["error"]
+    assert {q for _, _, q in seen} == {"wafmap"}  # only the normal request went out, to either name
 
 
 # ---- Dropped connections are re-checked (D5) ----

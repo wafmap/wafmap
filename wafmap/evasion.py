@@ -35,6 +35,7 @@ import requests
 
 from wafmap import evasion_transforms as et
 from wafmap import exact_send
+from wafmap import scope
 from wafmap import signature_tests as sig
 from wafmap.plugin_schema import name_key
 
@@ -236,7 +237,11 @@ def run_evasion(
         "stopped": None, "planned_requests": 0, "sent_requests": 0, "skipped_variants": [],
         "max_requests": max_requests, "waits": 0, "waited_seconds": 0.0,
     }
-    if (signature_result.get("baseline") or {}).get("error"):
+    baseline = signature_result.get("baseline") or {}
+    if baseline.get("elsewhere"):
+        return _not_run(result, f"the site redirects to another host ({baseline['elsewhere']}), so the "
+                                "signature run sent no payloads")
+    if baseline.get("error"):
         return _not_run(result, "the signature run's normal request failed")
     if signature_result.get("stopped"):
         return _not_run(result, "the signature run stopped early")
@@ -385,13 +390,7 @@ class _OverBudget(Exception):
     pass
 
 
-def _same_site(named: str, other: str) -> bool:
-    """Is `other` the host that was named, or the same name with or without a leading "www."?"""
-    def bare(host: str) -> str:
-        host = (host or "").lower().rstrip(".")
-        return host[4:] if host.startswith("www.") else host
-
-    return bool(named) and bare(named) == bare(other)
+_same_site = scope.same_site  # the one rule for every command (scope.py)
 
 
 def _send_plan(url, session, timeout, delay, plan, result, normal_status, on_progress, should_stop,

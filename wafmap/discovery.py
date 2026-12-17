@@ -14,7 +14,7 @@ from urllib.parse import urlparse
 
 import requests
 
-from wafmap import plugin_schema
+from wafmap import plugin_schema, scope
 
 MAX_BODY_BYTES = 64 * 1024
 
@@ -624,7 +624,10 @@ def assess_waf(
     refusing status (REFUSED_STATUSES) with no known page is reported as
     inconclusive, with the response kept, rather than as "nothing seen".
     With probe=True, one more GET carrying PROBE_PARAMS is compared with the
-    normal request. A detected CDN alone never counts as a WAF.
+    normal request. It goes to the address the normal request ended at, so that
+    must be the site that was named (scope.py): if the site redirected to another
+    host, no test request is sent and the verdict says so. A detected CDN alone
+    never counts as a WAF.
     """
     if baseline is None:
         return _verdict(INCONCLUSIVE if probe else NOT_RUN, "normal request failed")
@@ -638,8 +641,17 @@ def assess_waf(
     if not probe:
         return _verdict(NOT_RUN, "not tested")
 
+    named = baseline.redirects[0] if baseline.redirects else baseline.url
+    other = scope.elsewhere(named, baseline.url)
+    if other:
+        note = scope.elsewhere_note(other, "the test request")
+        return _verdict(INCONCLUSIVE, "no test request was sent: " + note[0].lower() + note[1:].rstrip("."))
+    session = session or requests.Session()
+    allowed = {h for h in scope.hosts([named, baseline.url, *baseline.redirects])
+               if scope.same_site(scope.host(named), h)}
     try:
-        test = fetch(baseline.url, session=session, timeout=timeout, params=PROBE_PARAMS)
+        with scope.redirects_within(session, allowed):  # the attack strings never follow a redirect elsewhere
+            test = fetch(baseline.url, session=session, timeout=timeout, params=PROBE_PARAMS)
     except requests.RequestException as exc:
         verdict = _verdict(INCONCLUSIVE, f"test request failed ({type(exc).__name__}); "
                            "a WAF may have dropped it, but that is not confirmed")

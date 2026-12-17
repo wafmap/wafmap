@@ -4,8 +4,11 @@ Rate-limit probe. One first request, then a paced burst.
 
 The first request follows redirects to find the real address, and must not
 already be blocked or failing: otherwise nothing can be measured and the run
-stops there. The burst then goes straight to that address, redirects not
-followed, so the target gets exactly the confirmed rate.
+stops there. It also stops when that address is on another host than the one
+named (other than the same name with or without "www."; see scope.py): the
+burst is only ever sent to the site that was named. The burst then goes
+straight to that address, redirects not followed, so the target gets exactly
+the confirmed rate.
 
 A response counts as limited when it is HTTP 429, a known block page, or a
 403 or 503 the first request did not get (nginx answers 503 by default, AWS
@@ -25,6 +28,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
+from . import scope
 from .discovery import FetchResult, block_page_matcher, describe_request_error
 
 # Guard-rails (see README, "wafmap rate-limit"):
@@ -123,6 +127,11 @@ def _first_request(session, url: str, method: str, timeout: int, match_block) ->
                          "Nothing else was sent.", "status_code": None, "final_url": url}
     code = resp.status_code
     final_url = str(getattr(resp, "url", "") or url)
+    other = scope.elsewhere(url, final_url)
+    if other:
+        # The burst goes to the address the first request ends at, so that must be the site named.
+        return {"error": scope.elsewhere_note(other, "the burst") + " Nothing else was sent.",
+                "status_code": code, "final_url": final_url, "redirected": True}
     block = match_block(_fetch_result(resp))
     error = None
     if block or code in UNUSABLE_FIRST or code >= 500:
