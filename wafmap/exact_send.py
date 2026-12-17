@@ -158,9 +158,11 @@ class ExactAdapter(BaseAdapter):
         except http.client.HTTPException as exc:
             conn.close()
             raise requests.exceptions.ConnectionError(exc, request=request) from exc
+        # enforce_content_length is urllib3 2's default; urllib3 1.26 needs it said, or a body shorter
+        # than its Content-Length reads as complete.
         resp = HTTPResponse(body=raw, headers=HTTPHeaderDict(raw.getheaders()), status=raw.status,
                             reason=raw.reason, preload_content=False, decode_content=True,
-                            original_response=raw)
+                            original_response=raw, enforce_content_length=True)
         response = HTTPAdapter.build_response(self, request, resp)
         try:
             if not stream:
