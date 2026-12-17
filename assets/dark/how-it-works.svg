@@ -1,14 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1010" height="470" viewBox="0 0 1010 470" role="img" aria-labelledby="t d">
+<svg xmlns="http://www.w3.org/2000/svg" width="1010" height="542" viewBox="0 0 1010 542" role="img" aria-labelledby="t d">
   <title id="t">How wafmap works</title>
-  <desc id="d">wafmap sends requests through the CDN, WAF and bot protection in front of a site. discover sends one ordinary request and names the vendors; signatures sends attack payloads and reports which were blocked and which got through; rate-limit sends a burst and reports when the site starts limiting it.</desc>
-  <rect width="1010" height="470" rx="18" fill="#080F26"/>
-  <rect x="360" y="50" width="84" height="368" rx="10" fill="#142143" stroke="#243156"/>
+  <desc id="d">wafmap sends requests through the CDN, WAF and bot protection in front of a site. discover sends one ordinary request and names the vendors; signatures sends attack payloads and reports which were blocked and which got through, and with --evasion sends each blocked payload again, encoded or reshaped, and reports whether the WAF held; rate-limit sends a burst and reports when the site starts limiting it.</desc>
+  <rect width="1010" height="542" rx="18" fill="#080F26"/>
+  <rect x="360" y="50" width="84" height="440" rx="10" fill="#142143" stroke="#243156"/>
   <text x="402.0" y="72" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#9aa5c0" text-anchor="middle">CDN / edge</text>
-  <rect x="452" y="50" width="84" height="368" rx="10" fill="#142143" stroke="#243156"/>
+  <rect x="452" y="50" width="84" height="440" rx="10" fill="#142143" stroke="#243156"/>
   <text x="494.0" y="72" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#9aa5c0" text-anchor="middle">WAF</text>
-  <rect x="544" y="50" width="84" height="368" rx="10" fill="#142143" stroke="#243156"/>
+  <rect x="544" y="50" width="84" height="440" rx="10" fill="#142143" stroke="#243156"/>
   <text x="586.0" y="72" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#9aa5c0" text-anchor="middle">Bot</text>
-  <rect x="636" y="50" width="84" height="368" rx="10" fill="#142143" stroke="#243156"/>
+  <rect x="636" y="50" width="84" height="440" rx="10" fill="#142143" stroke="#243156"/>
   <text x="678.0" y="72" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#9aa5c0" text-anchor="middle">Your app</text>
   <text x="24" y="34" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#9aa5c0" text-anchor="start">wafmap sends</text>
   <text x="360" y="34" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="600" fill="#9aa5c0" text-anchor="start">through the layers in front of the site</text>
@@ -24,7 +24,7 @@
   <circle cx="494.0" cy="128" r="7" fill="#080F26" stroke="#00DABC" stroke-width="2.5"/>
   <circle cx="586.0" cy="128" r="7" fill="#080F26" stroke="#00DABC" stroke-width="2.5"/>
   <text x="402" y="154" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#9aa5c0" text-anchor="start">each layer leaves traces in the answer</text>
-  <rect x="24" y="204" width="262" height="92" rx="12" fill="#0f1937" stroke="#243156"/>
+  <rect x="24" y="204" width="262" height="164" rx="12" fill="#0f1937" stroke="#243156"/>
   <text x="42" y="238" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="700" fill="#00DABC" text-anchor="start">signatures</text>
   <text x="42" y="264" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="normal" fill="#9aa5c0" text-anchor="start">a normal request, then</text>
   <text x="42" y="282" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="normal" fill="#9aa5c0" text-anchor="start">each attack payload</text>
@@ -35,16 +35,28 @@
   <text x="506" y="242" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#8fb0ff" text-anchor="start">blocked</text>
   <line x1="286" y1="264" x2="706" y2="264" stroke="#e57a62" stroke-width="2.5" stroke-linecap="round"/><path d="M704,258 L714,264 L704,270 Z" fill="#e57a62"/>
   <text x="560" y="284" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#e57a62" text-anchor="start">got through</text>
-  <rect x="24" y="326" width="262" height="92" rx="12" fill="#0f1937" stroke="#243156"/>
-  <text x="42" y="360" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="700" fill="#00DABC" text-anchor="start">rate-limit</text>
-  <text x="42" y="386" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="normal" fill="#9aa5c0" text-anchor="start">a burst at a fixed rate</text>
-  <text x="42" y="404" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="normal" fill="#9aa5c0" text-anchor="start">(up to 50 a second for 60 s)</text>
-  <text x="746" y="358" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#eef2f8" text-anchor="start">whether it rate-limits</text>
-  <text x="746" y="378" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#8fb0ff" text-anchor="start">limited from request 5</text>
-  <text x="746" y="398" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="14" font-weight="normal" fill="#9aa5c0" text-anchor="start">about 5 requests per 10 s</text>
-  <line x1="286" y1="360" x2="706" y2="360" stroke="#c6cee0" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="5 5"/><path d="M704,354 L714,360 L704,366 Z" fill="#c6cee0"/>
-  <text x="560" y="352" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#9aa5c0" text-anchor="start">requests 1 to 4</text>
-  <line x1="286" y1="386" x2="402" y2="386" stroke="#8fb0ff" stroke-width="2.5" stroke-linecap="round"/><line x1="402" y1="377" x2="402" y2="395" stroke="#8fb0ff" stroke-width="4" stroke-linecap="round"/>
-  <text x="300" y="408" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#8fb0ff" text-anchor="start">HTTP 429 from request 5</text>
-  <text x="24" y="452" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#9aa5c0" text-anchor="start">Results show in the terminal or the web UI (wafmap-gui), and save as HTML or JSON reports.</text>
+  <line x1="42" y1="296" x2="268" y2="296" stroke="#243156"/>
+  <text x="42" y="318" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.5" font-weight="700" fill="#00DABC" text-anchor="start">--evasion</text>
+  <text x="42" y="338" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="normal" fill="#9aa5c0" text-anchor="start">each blocked payload again,</text>
+  <text x="42" y="356" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="normal" fill="#9aa5c0" text-anchor="start">encoded or reshaped</text>
+  <text x="746" y="316" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#eef2f8" text-anchor="start">and whether the WAF still holds</text>
+  <text x="746" y="336" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#8fb0ff" text-anchor="start">held</text>
+  <text x="746" y="356" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#e57a62" text-anchor="start">got through</text>
+  <line x1="286" y1="318" x2="494" y2="318" stroke="#8fb0ff" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="2 6"/><line x1="494" y1="309" x2="494" y2="327" stroke="#8fb0ff" stroke-width="4" stroke-linecap="round"/>
+  <text x="506" y="322" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#8fb0ff" text-anchor="start">held</text>
+  <line x1="286" y1="344" x2="706" y2="344" stroke="#e57a62" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="2 6"/><path d="M704,338 L714,344 L704,350 Z" fill="#e57a62"/>
+  <text x="560" y="364" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#e57a62" text-anchor="start">got through</text>
+  <text x="300" y="308" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#9aa5c0" text-anchor="start">reshaped variants</text>
+  <rect x="24" y="398" width="262" height="92" rx="12" fill="#0f1937" stroke="#243156"/>
+  <text x="42" y="432" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" font-weight="700" fill="#00DABC" text-anchor="start">rate-limit</text>
+  <text x="42" y="458" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="normal" fill="#9aa5c0" text-anchor="start">a burst at a fixed rate</text>
+  <text x="42" y="476" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="normal" fill="#9aa5c0" text-anchor="start">(up to 50 a second for 60 s)</text>
+  <text x="746" y="430" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="14" font-weight="600" fill="#eef2f8" text-anchor="start">whether it rate-limits</text>
+  <text x="746" y="450" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="14" font-weight="700" fill="#8fb0ff" text-anchor="start">limited from request 10</text>
+  <text x="746" y="470" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="14" font-weight="normal" fill="#9aa5c0" text-anchor="start">about 10 requests per 10 s</text>
+  <line x1="286" y1="432" x2="706" y2="432" stroke="#c6cee0" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="5 5"/><path d="M704,426 L714,432 L704,438 Z" fill="#c6cee0"/>
+  <text x="560" y="424" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12" font-weight="normal" fill="#9aa5c0" text-anchor="start">requests 1 to 9</text>
+  <line x1="286" y1="458" x2="402" y2="458" stroke="#8fb0ff" stroke-width="2.5" stroke-linecap="round"/><line x1="402" y1="449" x2="402" y2="467" stroke="#8fb0ff" stroke-width="4" stroke-linecap="round"/>
+  <text x="300" y="480" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" fill="#8fb0ff" text-anchor="start">HTTP 429 from request 10</text>
+  <text x="24" y="524" font-family="-apple-system, BlinkMacSystemFont, &quot;Segoe UI&quot;, Helvetica, Arial, sans-serif" font-size="12.5" font-weight="normal" fill="#9aa5c0" text-anchor="start">Results show in the terminal, the web UI (wafmap-gui) or wafmap Desktop, and save as HTML or JSON reports.</text>
 </svg>

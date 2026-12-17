@@ -32,7 +32,7 @@ You have a CDN, a WAF, maybe bot protection. wafmap shows you, from the outside,
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/wafmap/wafmap/main/assets/dark/how-it-works.svg">
-  <img src="https://raw.githubusercontent.com/wafmap/wafmap/main/assets/light/how-it-works.svg" alt="How wafmap works: discover names the vendors, signatures shows which attack payloads get past the WAF, rate-limit shows when the site starts limiting" width="880">
+  <img src="https://raw.githubusercontent.com/wafmap/wafmap/main/assets/light/how-it-works.svg" alt="How wafmap works: discover names the vendors, signatures shows which attack payloads get past the WAF and, with --evasion, whether it still holds against reshaped ones, rate-limit shows when the site starts limiting" width="880">
 </picture>
 
 ## Why wafmap
