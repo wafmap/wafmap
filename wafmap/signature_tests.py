@@ -351,7 +351,7 @@ def _certificate_rejected(exc: BaseException) -> bool:
         if not isinstance(item, BaseException) or id(item) in seen:
             continue
         seen.add(id(item))
-        if isinstance(item, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(item):
+        if isinstance(item, ssl.SSLCertVerificationError) or "certificate verify failed" in str(item).lower():
             return True
         stack.extend([item.__cause__, item.__context__, getattr(item, "reason", None), *item.args])
     return False

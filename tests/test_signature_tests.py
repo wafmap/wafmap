@@ -886,6 +886,9 @@ def test_a_certificate_this_machine_rejects_is_an_error_not_a_possible_block():
     verdict = signature_tests.classify_no_response(_certificate_error(), 5)
     assert verdict["status"] == "ERROR" and "certificate was not accepted" in verdict["reason"]
     assert "basis" not in verdict and not verdict.get("dropped")
+    # Also when only the message says so (an HTTP library that doesn't keep the original exception).
+    bare = requests.exceptions.SSLError("certificate verify failed: self-signed certificate")
+    assert signature_tests.classify_no_response(bare, 5)["status"] == "ERROR"
 
 
 def test_other_tls_failures_and_resets_still_count_as_dropped():
