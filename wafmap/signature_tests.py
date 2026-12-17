@@ -517,6 +517,42 @@ def _pause(seconds: float, should_stop: Optional[Callable[[], bool]]) -> bool:
         _sleep(min(0.2, left))
 
 
+WAITED, WAIT_GAVE_UP, WAIT_STOPPED = "waited", "gave_up", "stopped"
+
+
+def wait_out_rate_limit(resp, retries: int, result: dict, on_wait: Optional[Callable[[float], None]],
+                        should_stop: Optional[Callable[[], bool]]) -> Tuple[str, Optional[str]]:
+    """
+    The one rule for an HTTP 429, whatever was sent: a payload, an Evasion variant, or one of
+    Evasion's own harmless checks. `retries` is how often this request was already sent again.
+
+    (WAITED, None): the wait the site asked for is over, so send the request again. The wait is
+    added to result["waits"] and result["waited_seconds"], and on_wait(seconds) is called when it
+    starts and on_wait(0) when it ends.
+    (WAIT_GAVE_UP, why): no more waiting. `why` is None when the site named no wait (no usable
+    Retry-After), else the reason to report: a wait over MAX_RETRY_WAIT seconds, or 429 again
+    after RETRIES_PER_PAYLOAD waits.
+    (WAIT_STOPPED, None): should_stop() became true during the wait.
+    """
+    wait = retry_after(resp)
+    if wait is None:
+        return WAIT_GAVE_UP, None
+    if wait > MAX_RETRY_WAIT:
+        return WAIT_GAVE_UP, (f"HTTP 429, and the site asked to wait {wait:.0f} s "
+                              f"(wafmap waits at most {MAX_RETRY_WAIT} s)")
+    if retries >= RETRIES_PER_PAYLOAD:
+        return WAIT_GAVE_UP, f"HTTP 429 again after waiting {retries} times"
+    wait = max(wait, 1.0)
+    if on_wait:
+        on_wait(wait)
+    paused = _pause(wait, should_stop)
+    if on_wait:
+        on_wait(0)
+    result["waits"] += 1
+    result["waited_seconds"] = round(result["waited_seconds"] + wait, 1)
+    return (WAITED if paused else WAIT_STOPPED), None
+
+
 def cve_ids(plugin: dict, payload: Optional[dict] = None) -> List[str]:
     """The CVE IDs a payload tests: its own `cve:` or else the category's (a string or a list)."""
     value = (payload or {}).get("cve") or plugin.get("cve") or []
@@ -641,7 +677,7 @@ def _send_payloads(session, url, plugins, timeout, placements, baseline, result,
             return stopped_by_user()
         retries = 0
         while True:
-            wait = None
+            resp = None
             try:
                 resp = _send_placed(session, url, plugin, str(payload.get("payload", "")), timeout, placement)
                 verdict = classify(resp, plugin, normal_status.get(placement, baseline["status_code"]),
@@ -661,27 +697,14 @@ def _send_payloads(session, url, plugins, timeout, placements, baseline, result,
                                    "vendor": None, "reached_app": False, "site_down": True}
             if verdict["status"] != RATE_LIMITED:
                 break
-            wait = retry_after(resp)
-            if wait is None:
-                break
-            if wait > MAX_RETRY_WAIT:
-                verdict["reason"] = (f"HTTP 429, and the site asked to wait {wait:.0f} s "
-                                     f"(wafmap waits at most {MAX_RETRY_WAIT} s)")
-                break
-            if retries >= RETRIES_PER_PAYLOAD:
-                verdict["reason"] = f"HTTP 429 again after waiting {retries} times"
+            action, why = wait_out_rate_limit(resp, retries, result, on_wait, should_stop)
+            if action == WAIT_STOPPED:
+                return stopped_by_user()
+            if action == WAIT_GAVE_UP:
+                if why:
+                    verdict["reason"] = why
                 break
             retries += 1
-            wait = max(wait, 1.0)
-            if on_wait:
-                on_wait(wait)
-            paused = _pause(wait, should_stop)
-            if on_wait:
-                on_wait(0)
-            result["waits"] += 1
-            result["waited_seconds"] = round(result["waited_seconds"] + wait, 1)
-            if not paused:
-                return stopped_by_user()
         result["rows"].append(_row(plugin, payload, code, verdict, placement))
         if on_progress:
             on_progress(len(result["rows"]), str(plugin.get("name", "")))

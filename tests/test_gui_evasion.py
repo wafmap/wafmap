@@ -11,6 +11,13 @@ from wafmap.gui import create_app
 from tests.test_evasion import CASE, ENCODINGS, SQL_PLUGIN, technique, waf  # noqa: F401  (waf is a fixture)
 
 
+# Two variants with the same request shape (a form body padded to 8 KB).
+TWO_FORMS = technique("TWO_FORMS", "request", [
+    ("plain_case", [{"placement": "form"}, {"pad_body": {"bytes": 8192}}]),
+    ("other_case", [{"case": "alternate"}, {"placement": "form"}, {"pad_body": {"bytes": 8192}}]),
+], applies_to="any")
+
+
 @pytest.fixture
 def setup(monkeypatch):
     monkeypatch.setattr(gui, "_select_plugins", lambda payload: ([SQL_PLUGIN], 1))
@@ -71,6 +78,22 @@ def test_the_second_phase_runs_in_the_same_job(setup, waf):
     assert shown["sent_in"] == ["Query string"]
     # Signature results are untouched by the second phase.
     assert [r["status"] for r in view["result"]["results"]] == ["BLOCKED"]
+
+
+def test_the_page_gets_why_variants_were_skipped_grouped(setup, waf, monkeypatch):
+    """Two variants in one request shape that is rate limited: the page's view has one reason, counted
+    twice, and the HTML report lists it too."""
+    url, server = waf
+    monkeypatch.setattr(plugin_loader, "load_evasion_plugins", lambda: [TWO_FORMS])
+    server.state.update(limit_posts=set(range(1, 50)), retry_after=None)  # no Retry-After: nothing to wait for
+    view = _wait(setup, _job(setup, url, evasion=True).get_json()["id"])
+    ev, shown = view["result"]["evasion"], view["result"]["evasion_view"]
+    assert len(ev["skipped_variants"]) == 2 and ev["rows"] == []
+    assert shown["skipped"] == [
+        {"reason": "Form body, 8 KB of padding: its normal request was rate limited (HTTP 429)", "count": 2}]
+    assert "view.skipped" in setup.get("/").get_data(as_text=True)  # the page draws the groups
+    html = setup.post("/api/report", json={"format": "html", "data": view["result"]}).get_data(as_text=True)
+    assert "Skipped variants" in html and "<td>2</td><td>Form body, 8 KB of padding: its normal request" in html
 
 
 def test_stopping_during_evasion_keeps_both_phases(setup, waf, monkeypatch):

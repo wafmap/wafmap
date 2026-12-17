@@ -480,9 +480,25 @@ def _send_plan_within(url, session, timeout, delay, plan, result, normal_status,
             # The request shape's own normal request, once.
             if item["shape"] not in normals:
                 normal = _normal_version(rendered)
-                sent()
-                normals[item["shape"]] = _shape_check(session, target[0], plugin, normal, timeout, settings, match_block,
-                                                      normal_status)
+                retries = 0
+                while True:
+                    sent()
+                    check = _shape_check(session, target[0], plugin, normal, timeout, settings, match_block,
+                                         normal_status)
+                    limited = check.pop("limited", None)
+                    if limited is None:
+                        break
+                    # Rate limited: wait and send it again, as for a payload, before giving the shape up.
+                    action, why = sig.wait_out_rate_limit(limited, retries, result, on_wait, should_stop)
+                    if action == sig.WAIT_STOPPED:
+                        return stopped_by_user()
+                    if action == sig.WAIT_GAVE_UP:
+                        if why:  # one pair of brackets: "... 600 s (wafmap waits at most 30 s)" loses its own
+                            why = why.replace(" (", "; ").rstrip(")")
+                            check["skip"] = f"its normal request was rate limited ({why})"
+                        break
+                    retries += 1
+                normals[item["shape"]] = check
             shape = normals[item["shape"]]
             if shape["skip"]:
                 result["skipped_variants"].append({**skip, "reason": f"{_shape_words(rendered)}: {shape['skip']}"})
@@ -492,13 +508,25 @@ def _send_plan_within(url, session, timeout, delay, plan, result, normal_status,
                 if item["moved_key"] not in moved:
                     plain = et.render(str(item["payload"].get("payload", "")), [{"placement": rendered.placement}],
                                       "query")
-                    sent()
-                    try:
-                        _, verdict, _ = _classify_sent(
-                            lambda: _send_one(session, target[0], plugin, plain, timeout, settings), plugin,
-                            shape["status_code"], timeout, match_block, lambda: None)
-                    except _CantSendExactly as exc:
-                        verdict = {"status": sig.ERROR, "reason": str(exc)}
+                    retries = 0
+                    while True:
+                        sent()
+                        try:
+                            _, verdict, resp = _classify_sent(
+                                lambda: _send_one(session, target[0], plugin, plain, timeout, settings), plugin,
+                                shape["status_code"], timeout, match_block, lambda: None)
+                        except _CantSendExactly as exc:
+                            verdict, resp = {"status": sig.ERROR, "reason": str(exc)}, None
+                        if verdict["status"] != sig.RATE_LIMITED or resp is None:
+                            break
+                        action, why = sig.wait_out_rate_limit(resp, retries, result, on_wait, should_stop)
+                        if action == sig.WAIT_STOPPED:
+                            return stopped_by_user()
+                        if action == sig.WAIT_GAVE_UP:
+                            if why:
+                                verdict["reason"] = why
+                            break
+                        retries += 1
                     confirmed = verdict["status"] == sig.BLOCKED and verdict.get("basis") in ("block_page", "status")
                     moved[item["moved_key"]] = None if confirmed else (
                         f"the plain payload wasn't confirmed blocked in {_shape_words(plain)} ({verdict['reason']})")
@@ -523,27 +551,14 @@ def _send_plan_within(url, session, timeout, delay, plan, result, normal_status,
                     break
                 if verdict["status"] != sig.RATE_LIMITED or resp is None:
                     break
-                wait = sig.retry_after(resp)
-                if wait is None:
-                    break
-                if wait > sig.MAX_RETRY_WAIT:
-                    verdict["reason"] = (f"HTTP 429, and the site asked to wait {wait:.0f} s "
-                                         f"(wafmap waits at most {sig.MAX_RETRY_WAIT} s)")
-                    break
-                if retries >= sig.RETRIES_PER_PAYLOAD:
-                    verdict["reason"] = f"HTTP 429 again after waiting {retries} times"
+                action, why = sig.wait_out_rate_limit(resp, retries, result, on_wait, should_stop)
+                if action == sig.WAIT_STOPPED:
+                    return stopped_by_user()
+                if action == sig.WAIT_GAVE_UP:
+                    if why:
+                        verdict["reason"] = why
                     break
                 retries += 1
-                wait = max(wait, 1.0)
-                if on_wait:
-                    on_wait(wait)
-                paused = sig._pause(wait, should_stop)
-                if on_wait:
-                    on_wait(0)
-                result["waits"] += 1
-                result["waited_seconds"] = round(result["waited_seconds"] + wait, 1)
-                if not paused:
-                    return stopped_by_user()
             if verdict is None:
                 continue
             row = _row(item, code, verdict)
@@ -590,7 +605,8 @@ def _shape_check(session, url, plugin, normal: et.Rendered, timeout, settings, m
                  normal_status: Optional[int]) -> dict:
     """The harmless value in one request shape: its status, or why the shape is skipped. A shape is
     skipped when the site answers it with a block page, 429, a blocking status, or a different kind
-    of answer from the signature run's normal request (say 400 or 413 where that got 200)."""
+    of answer from the signature run's normal request (say 400 or 413 where that got 200). A 429
+    also comes back as "limited" (the response), so the caller can wait and send it again."""
     try:
         resp = _send_one(session, url, plugin, normal, timeout, settings)
     except _CantSendExactly as exc:
@@ -605,7 +621,7 @@ def _shape_check(session, url, plugin, normal: et.Rendered, timeout, settings, m
         return {"status_code": code, "skip": f"the site refuses this request shape even with a harmless value "
                                              f"({block[0]} block page)"}
     if code == 429:
-        return {"status_code": code, "skip": "its normal request was rate limited (HTTP 429)"}
+        return {"status_code": code, "skip": "its normal request was rate limited (HTTP 429)", "limited": resp}
     if (code in sig.BLOCK_STATUSES and code != normal_status) or (
             normal_status and code // 100 != normal_status // 100 and code >= 400):
         return {"status_code": code, "skip": f"the site refuses this request shape even with a harmless value "
@@ -804,6 +820,15 @@ def sent_as(row: dict) -> str:
     if row.get("duplicate_param"):
         parts.append("parameter sent twice")
     return ", ".join(parts)
+
+
+def skip_reasons(skipped: Optional[List[dict]]) -> List[dict]:
+    """Why variants were skipped, grouped: [{"reason": text, "count": n}], the largest group first."""
+    counts: Dict[str, int] = {}
+    for entry in skipped or []:
+        reason = str(entry.get("reason") or "no reason recorded")
+        counts[reason] = counts.get(reason, 0) + 1
+    return [{"reason": reason, "count": count} for reason, count in sorted(counts.items(), key=lambda kv: -kv[1])]
 
 
 def export(result: dict, settings: dict) -> dict:

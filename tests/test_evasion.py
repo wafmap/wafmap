@@ -40,7 +40,8 @@ BODY = technique("BODY_LIMIT", "request", [
 class FakeWaf(BaseHTTPRequestHandler):
     """Decodes the request once, then blocks a case-sensitive SQL pattern. Bodies over 100 KB get 400
     (like ModSecurity's body limit); a target with %u gets 400 (a strict server); block_all blocks
-    everything (a WAF that blocks the client as a whole)."""
+    everything (a WAF that blocks the client as a whole); limit_posts names the POST requests, counted
+    from 1, that get HTTP 429 (with Retry-After when retry_after is set)."""
     protocol_version = "HTTP/1.1"
     seen = []
     state = {"block_all": False}
@@ -51,6 +52,11 @@ class FakeWaf(BaseHTTPRequestHandler):
                           "headers": dict(self.headers)})
         if self.state["block_all"]:
             return self._send(403, b"blocked")
+        if self.command == "POST":
+            self.state["posts"] = self.state.get("posts", 0) + 1
+            if self.state["posts"] in self.state.get("limit_posts", ()):
+                wait = self.state.get("retry_after")
+                return self._send(429, b"slow down", {"Retry-After": wait} if wait else {})
         if len(body) > 100 * 1024:
             return self._send(400, b"request body too large")
         if "%u" in raw_target:
@@ -66,8 +72,10 @@ class FakeWaf(BaseHTTPRequestHandler):
             return None
         return self._send(200, b"ok")
 
-    def _send(self, code, body):
+    def _send(self, code, body, headers=None):
         self.send_response(code)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -86,7 +94,7 @@ class FakeWaf(BaseHTTPRequestHandler):
 @pytest.fixture
 def waf():
     FakeWaf.seen = []
-    FakeWaf.state = {"block_all": False, "drop_variants": False}
+    FakeWaf.state = {"block_all": False, "drop_variants": False, "posts": 0, "limit_posts": (), "retry_after": "7"}
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeWaf)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}/t", FakeWaf
@@ -384,3 +392,92 @@ def test_progress_counts_requests_against_the_planned_total(waf):
                                  on_planned=planned.append, on_progress=lambda done, _n: seen.append(done))
     assert seen and seen == sorted(seen) and seen[-1] <= planned[0]
     assert seen[-1] == min(result["sent_requests"], result["planned_requests"])
+
+
+# ---- a rate limit on Evasion's own checks ----
+
+PADDED = technique("PADDED_FORM", "request", [("form_8k", [{"placement": "form"}, {"pad_body": {"bytes": 8192}}])],
+                   applies_to="any")
+
+
+def _instant_waits(monkeypatch):
+    """Waits take no time: _sleep moves a fake clock. Returns the seconds slept."""
+    now, slept = [1000.0], []
+    monkeypatch.setattr(sig.time, "monotonic", lambda: now[0])
+
+    def sleep(seconds):
+        slept.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(sig, "_sleep", sleep)
+    return slept
+
+
+def _padded_run(waf, monkeypatch, limit_posts, retry_after="7", **kwargs):
+    """A query-string control reshaped into a padded form body. Its POST requests are, in order:
+    the form's harmless request, the plain payload in a form, then the variant."""
+    url, server = waf
+    slept = _instant_waits(monkeypatch)
+    session = requests.Session()
+    signature = _signature(url, [SQL_PLUGIN], session)
+    server.state.update(posts=0, limit_posts=limit_posts, retry_after=retry_after)
+    server.seen.clear()
+    result = evasion.run_evasion(url, signature, [SQL_PLUGIN], [PADDED], session, **kwargs)
+    return result, server, slept
+
+
+def test_a_rate_limited_shape_check_is_waited_out_and_sent_again(waf, monkeypatch):
+    waited = []
+    result, server, slept = _padded_run(waf, monkeypatch, limit_posts={1}, on_wait=waited.append)
+    assert [r["result"] for r in result["rows"]] == [evasion.HELD] and result["skipped_variants"] == []
+    assert (result["waits"], result["waited_seconds"]) == (1, 7.0) and round(sum(slept)) == 7
+    assert waited == [7.0, 0]
+    # The harmless request twice, then the plain payload, then the variant; each one counted.
+    posts = [s for s in server.seen if s["method"] == "POST"]
+    assert len(posts) == 4 and b"OR" not in posts[0]["body"] + posts[1]["body"]
+    assert result["sent_requests"] == len(server.seen)
+
+
+def test_a_shape_still_rate_limited_after_the_waits_is_skipped(waf, monkeypatch):
+    result, server, _ = _padded_run(waf, monkeypatch, limit_posts=set(range(1, 50)))
+    assert result["rows"] == []
+    assert [s["reason"] for s in result["skipped_variants"]] == [
+        "Form body, 8 KB of padding: its normal request was rate limited "
+        f"(HTTP 429 again after waiting {sig.RETRIES_PER_PAYLOAD} times)"]
+    assert result["waits"] == sig.RETRIES_PER_PAYLOAD
+    # Nothing attack-like went out in that shape.
+    posts = [s for s in server.seen if s["method"] == "POST"]
+    assert len(posts) == 1 + sig.RETRIES_PER_PAYLOAD and all(b"OR" not in s["body"] for s in posts)
+
+
+@pytest.mark.parametrize("retry_after, why", [
+    (None, "(HTTP 429)"), ("600", "(HTTP 429, and the site asked to wait 600 s; wafmap waits at most 30 s)")])
+def test_a_shape_check_is_not_waited_for_without_a_usable_retry_after(waf, monkeypatch, retry_after, why):
+    result, _, slept = _padded_run(waf, monkeypatch, limit_posts={1}, retry_after=retry_after)
+    assert result["rows"] == [] and result["waits"] == 0 and slept == []
+    reason = result["skipped_variants"][0]["reason"]
+    assert reason == "Form body, 8 KB of padding: its normal request was rate limited " + why
+
+
+def test_a_rate_limited_plain_payload_check_is_waited_out_too(waf, monkeypatch):
+    """The plain payload in the new placement is the control there: a 429 on it is waited out, not
+    read as "not blocked"."""
+    result, _, _ = _padded_run(waf, monkeypatch, limit_posts={2})
+    assert [r["result"] for r in result["rows"]] == [evasion.HELD] and result["skipped_variants"] == []
+    assert result["waits"] == 1
+
+
+def test_stopping_during_a_shape_check_wait_stops_the_run(waf, monkeypatch):
+    stop = []
+    result, server, _ = _padded_run(waf, monkeypatch, limit_posts={1}, on_wait=lambda s: stop.append(s),
+                                    should_stop=lambda: bool(stop))
+    assert result["stopped"].startswith("Stopped by you") and result["rows"] == []
+    assert len([s for s in server.seen if s["method"] == "POST"]) == 1
+
+
+def test_skip_reasons_are_grouped_largest_first():
+    skipped = [{"reason": "b"}, {"reason": "a"}, {"reason": "b"}, {"reason": "c"}, {}]
+    assert evasion.skip_reasons(skipped) == [
+        {"reason": "b", "count": 2}, {"reason": "a", "count": 1}, {"reason": "c", "count": 1},
+        {"reason": "no reason recorded", "count": 1}]
+    assert evasion.skip_reasons(None) == []

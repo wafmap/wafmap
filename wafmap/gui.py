@@ -209,8 +209,8 @@ HTML_PAGE = r"""<!doctype html>
     .is-unknown { color: var(--unknown); }
 
     dl.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 18px; margin: 0; font-size: .88rem; }
-    dl.facts dt { color: var(--muted); }
-    dl.facts dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+    dl.facts dt { color: var(--muted); grid-column: 1; }
+    dl.facts dd { margin: 0; grid-column: 2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
     dl.facts.mono dd { font-family: var(--mono); font-size: .84rem; }
 
     .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
@@ -843,7 +843,11 @@ HTML_PAGE = r"""<!doctype html>
                      ["Variants", sent + " sent of " + (s.variants_planned || 0)],
                      ["Requests", String(ev.sent_requests || 0)]];
       if ((ev.techniques || []).length) facts.push(["Techniques", ev.techniques.map((t) => catLabel(t.name)).join(", ")]);
-      if ((ev.skipped_variants || []).length) facts.push(["Skipped", plural(ev.skipped_variants.length, "variant") + " (the JSON report lists why)"]);
+      const evWaits = ev.rate_limit_waits || {};
+      if (evWaits.count) facts.push(["Waited", evWaits.seconds + " s for the site's rate limit (" + (evWaits.count === 1 ? "once" : evWaits.count + " times") + ")"]);
+      // Why variants were skipped, grouped, under the count: a second <dd> for each reason.
+      const why = (view.skipped || []).map((g) => '<dd><span class="muted">' + esc(g.count) + " × </span>" + esc(g.reason) + "</dd>").join("");
+      if ((ev.skipped_variants || []).length) facts.push(["Skipped", plural(ev.skipped_variants.length, "variant") + (why ? "" : " (the JSON report lists why)"), why]);
       return '<div>' + title + '<p class="headline"><span class="' + cls + '">' + esc(view.headline || "") + "</span></p>" + notes +
         '<div style="margin-top:12px"><div class="split" role="img" aria-label="' + esc(s.held) + " held, " + esc(s.got_through) + " got through, " + esc(other) + ' no answer">' +
           '<i style="width:' + pct(s.held || 0) + '%;background:var(--defense)"></i><i style="width:' + pct(s.got_through || 0) + '%;background:var(--through)"></i><i style="width:' + pct(other) + '%;background:var(--idle)"></i></div>' +
@@ -851,7 +855,7 @@ HTML_PAGE = r"""<!doctype html>
           '<span><i class="swatch" style="background:var(--through)"></i>Got through <b>' + esc(s.got_through || 0) + "</b></span>" +
           '<span><i class="swatch" style="background:var(--idle)"></i>No answer or rate limited <b>' + esc(other) + "</b></span></div></div>" +
         '<div style="margin-top:16px">' + table + "</div>" +
-        '<dl class="facts mono" style="margin-top:16px">' + facts.map(([k, v]) => "<dt>" + k + "</dt><dd>" + esc(v) + "</dd>").join("") + "</dl></div>";
+        '<dl class="facts mono" style="margin-top:16px">' + facts.map(([k, v, more]) => "<dt>" + k + "</dt><dd>" + esc(v) + "</dd>" + (more || "")).join("") + "</dl></div>";
     }
 
     qs("#test-result").addEventListener("click", (e) => {
@@ -1356,7 +1360,8 @@ def evasion_view(ev: Dict[str, Any]) -> Dict[str, Any]:
     summary = ev.get("summary") or {}
     text, kind = evasion.headline(summary)
     return {"headline": text, "kind": kind, "resilience": evasion.resilience_text(summary),
-            "sent_in": [evasion.sent_as(row) for row in ev.get("rows") or []]}
+            "sent_in": [evasion.sent_as(row) for row in ev.get("rows") or []],
+            "skipped": evasion.skip_reasons(ev.get("skipped_variants"))}  # why variants were skipped, grouped
 
 
 def run_rate_limit(payload: Dict[str, Any], on_progress=None, should_stop=None) -> Dict[str, Any]:

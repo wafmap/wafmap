@@ -660,9 +660,20 @@ def _evasion_html(ev: Any) -> str:
     if techniques:
         facts.append(("Techniques", _e(", ".join(f"{t.get('name')} {t.get('version') or ''}".strip()
                                                  for t in techniques))))
+    waits = ev.get("rate_limit_waits") or {}
+    if waits.get("count"):
+        from . import signature_tests as sigtest
+        facts.append(("Waited", _e(sigtest.waited_text(waits["count"], waits.get("seconds", 0)))))
+    skipped = ""
     if ev.get("skipped_variants"):
-        facts.append(("Skipped", _e(f"{len(ev['skipped_variants'])} variants (the JSON export lists why)")))
-    return html + f'<div style="margin-top:28px">{_facts(facts)}</div></section>'
+        facts.append(("Skipped", _e(f"{len(ev['skipped_variants'])} variants")))
+        skipped = ('<h3 style="margin-top:28px">Skipped variants</h3><p class="muted" style="margin:0 0 16px">'
+                   'Not sent, and why. The JSON export lists each one.</p>'
+                   + _table(["Variants", "Why"],
+                            [f'<tr><td>{_e(group["count"])}</td><td>{_e(group["reason"])}</td></tr>'
+                             for group in evasion.skip_reasons(ev["skipped_variants"])],
+                            ["14%", "86%"], fixed=True))
+    return html + f'<div style="margin-top:28px">{_facts(facts)}</div>{skipped}</section>'
 
 
 # ---- rate limit -------------------------------------------------------------
