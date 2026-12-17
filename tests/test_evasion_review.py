@@ -109,6 +109,34 @@ def test_variants_go_to_the_redirected_address_and_never_through_a_redirect(serv
     assert all(row["result"] == evasion.GOT_THROUGH for row in result["rows"] if row["variant_id"] == "percent_u")
 
 
+def test_variants_are_never_sent_to_another_host_the_normal_request_is_redirected_to(serve):
+    """The site sends its normal request on to a login page on another host (here the same server
+    under another name): the phase doesn't run, and that host never receives a variant."""
+    def handler(request):
+        host = request["headers"].get("host", "")
+        if host.startswith("localhost"):
+            return answer(200)
+        if plain_sql(request):
+            return answer(403)
+        return answer(302, extra=f"Location: http://localhost:{host.rsplit(':', 1)[1]}/login\r\n")
+
+    server, base = serve(handler)
+    result = _run(base + "/t")
+    assert "another host (localhost)" in result["not_run"] and result["rows"] == []
+    elsewhere = [r for r in server.log if r["headers"].get("host", "").startswith("localhost")]
+    assert elsewhere and all(r["target"] == "/login" for r in elsewhere)  # only the redirected normal request
+
+
+def test_the_named_site_with_or_without_www_is_the_same_site():
+    assert evasion._same_site("example.com", "www.example.com")
+    assert evasion._same_site("www.example.com", "example.com")
+    assert evasion._same_site("Example.com", "example.com.")
+    assert not evasion._same_site("example.com", "login.example.com")
+    assert not evasion._same_site("example.com", "example.com.evil.test")
+    assert not evasion._same_site("example.com", "wwwexample.com")
+    assert not evasion._same_site("", "")
+
+
 def test_a_variant_that_still_gets_a_redirect_answered_differently(serve):
     def handler(request):
         if plain_sql(request):

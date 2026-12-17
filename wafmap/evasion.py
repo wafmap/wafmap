@@ -385,6 +385,15 @@ class _OverBudget(Exception):
     pass
 
 
+def _same_site(named: str, other: str) -> bool:
+    """Is `other` the host that was named, or the same name with or without a leading "www."?"""
+    def bare(host: str) -> str:
+        host = (host or "").lower().rstrip(".")
+        return host[4:] if host.startswith("www.") else host
+
+    return bool(named) and bare(named) == bare(other)
+
+
 def _send_plan(url, session, timeout, delay, plan, result, normal_status, on_progress, should_stop,
                on_wait, max_requests: int = MAX_REQUESTS) -> dict:
     try:
@@ -424,7 +433,14 @@ def _send_plan_within(url, session, timeout, delay, plan, result, normal_status,
         """None when wafmap's normal request still gets through; else why not."""
         sent()
         check = sig.baseline_request(session, url, timeout, hosts)
-        if check.get("final_url") and sig._host(check["final_url"]) in hosts:
+        if check.get("final_url"):
+            # Variants are sent straight to the address the normal request ends at, so that address
+            # must be the site that was named: never a login page or anything else on another host.
+            elsewhere = sig._host(check["final_url"])
+            if not _same_site(sig._host(url), elsewhere):
+                return (f"the site sends wafmap's normal request on to another host ({elsewhere}), and "
+                        "Evasion only sends variants to the site you named. If you are authorised to test "
+                        "that address, run wafmap against it")
             target[0] = check["final_url"]
         if check.get("status_code") is None:
             return "the site no longer answers wafmap's normal request"
