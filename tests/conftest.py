@@ -9,3 +9,10 @@ def _isolated_plugin_downloads(tmp_path_factory, monkeypatch):
     from wafmap import plugins
 
     monkeypatch.setattr(plugins, "include_downloads", True)
+
+
+@pytest.fixture(autouse=True)
+def _colour_settings_from_the_test_only(monkeypatch):
+    """Tests decide about colour themselves: NO_COLOR or FORCE_COLOR in the shell changes nothing."""
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.delenv("FORCE_COLOR", raising=False)
