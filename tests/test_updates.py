@@ -483,7 +483,7 @@ def test_the_release_floor_refuses_an_index_older_than_the_one_live_at_release(m
     from wafmap import updates as _updates
 
     floor = RELEASE_FLOOR
-    assert floor >= 1797223243  # 1.3.0: the index signed on 14 Dec 2026
+    assert floor >= 1797481612  # 1.4.0: the index signed on 17 Dec 2026
     monkeypatch.setattr(_updates, "MIN_INDEX_SEQUENCE", floor)
     monkeypatch.setattr(_updates, "verify_signature", lambda *a, **k: None)
     monkeypatch.setattr(_updates, "parse_index", lambda data, now=None: type("I", (), {"sequence": floor - 1, "sha256": "x"})())

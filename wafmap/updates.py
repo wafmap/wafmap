@@ -37,7 +37,7 @@ STATE_NAME = "state.json"
 SEEN_NAME = "seen.json"
 # Lowest index sequence this release accepts on a fresh install; raise it to the live index's
 # sequence when releasing, so even a new install can't be fed an older signed index.
-MIN_INDEX_SEQUENCE = 1797223243  # the index live when 1.3.0 was released (signed 14 Dec 2026)
+MIN_INDEX_SEQUENCE = 1797481612  # the index live when 1.4.0 was released (signed 17 Dec 2026)
 DATA_ENV = "WAFMAP_DATA_DIR"
 HINT_ENV = "WAFMAP_NO_UPDATE_HINT"
 
