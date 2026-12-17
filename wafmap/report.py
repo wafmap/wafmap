@@ -260,6 +260,7 @@ def json_document(data: Dict[str, Any]) -> Dict[str, Any]:
     document = {"wafmap_version": __version__, **data}
     fingerprint = client_ja4(data)
     if fingerprint:
+        document.pop("client_ja4", None)  # a result that already carries it: still the last key
         document["client_ja4"] = fingerprint
     return document
 

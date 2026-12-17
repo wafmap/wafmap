@@ -202,3 +202,51 @@ def test_html_reports_show_the_value_with_the_run_details():
     html = report.render_html_report({**discover, "target": "https://example.com/"})
     assert html.count("TLS fingerprint") == 1 and expected in html
     assert "TLS fingerprint" not in report.render_html_report({**discover, "target": "http://example.com/"})
+
+
+def test_the_terminal_names_it_for_an_https_target_only():
+    from wafmap import cli
+
+    expected = tls_fingerprint.client_ja4("https://example.com/")
+    rows = cli._tls_rows("https://example.com/")
+    assert len(rows) == 1 and rows[0][0] == "TLS fingerprint"
+    assert expected in rows[0][1] and "(JA4)" in rows[0][1]
+    assert cli._tls_rows("http://example.com/") == []
+    # The first https URL decides: a site that redirected to https, or a list of sites.
+    assert cli._tls_rows(None, "http://a.example/", "https://b.example/") == rows
+
+
+def test_the_rate_limit_command_shows_it_before_anything_is_sent(monkeypatch):
+    from click.testing import CliRunner
+    from wafmap import cli
+
+    def no_requests(*args, **kwargs):
+        raise AssertionError("a request was sent")
+
+    monkeypatch.setattr(requests.Session, "send", no_requests)
+    result = CliRunner().invoke(cli.cli, ["rate-limit", "https://example.com/"], input="n\n")
+    assert "TLS fingerprint" in result.output
+    assert tls_fingerprint.client_ja4("https://example.com/") in result.output
+    plain = CliRunner().invoke(cli.cli, ["rate-limit", "http://example.com/"], input="n\n")
+    assert "Target" in plain.output and "TLS fingerprint" not in plain.output
+
+
+def test_the_web_ui_result_carries_it(monkeypatch):
+    from wafmap import gui
+
+    expected = tls_fingerprint.client_ja4("https://example.com/")
+    found = {"command": "discover", "detected": [], "possible": [], "evidence": {}, "status_code": 200}
+    client = gui.create_app().test_client()
+    monkeypatch.setattr("wafmap.gui.run_discover", lambda payload: {**found, "target": "https://example.com"})
+    assert client.post("/api/discover", json={"url": "example.com"}).get_json()["client_ja4"] == expected
+    monkeypatch.setattr("wafmap.gui.run_discover", lambda payload: {**found, "target": "http://example.com"})
+    assert "client_ja4" not in client.post("/api/discover", json={"url": "http://example.com"}).get_json()
+    assert gui.with_fingerprint({"command": "rate-limit", "target": "https://example.com/", "summary": {}})["client_ja4"] == expected
+    # The results page lists it with what else was sent, in all three views.
+    assert '["TLS fingerprint", d.client_ja4' in gui.HTML_PAGE
+
+
+def test_a_result_that_carries_the_value_still_ends_with_it():
+    document = report.json_document({"command": "signatures", "target": "https://example.com/",
+                                     "client_ja4": "t13d0000h1_aaaaaaaaaaaa_bbbbbbbbbbbb", "results": []})
+    assert list(document)[-1] == "client_ja4" and document["client_ja4"] == "t13d0000h1_aaaaaaaaaaaa_bbbbbbbbbbbb"

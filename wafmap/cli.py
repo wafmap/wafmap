@@ -40,6 +40,7 @@ from .rate_limiter import (
 from .report import generate_html_report, generate_json_report, now_timestamp
 from . import ui
 from . import evasion
+from . import tls_fingerprint
 from . import signature_tests as sigtest
 from . import user_agent as wafmap_user_agent
 from .request_options import RequestOptionError, RequestOptions, build as build_request_options
@@ -475,6 +476,16 @@ def _request_options(headers, cookie, proxy, user_agent_hint: str) -> RequestOpt
         raise click.UsageError(str(exc)) from None
 
 
+def _tls_rows(*urls: Optional[str]) -> list:
+    """wafmap's own TLS fingerprint (JA4) for the first https URL given: what the site's WAF logs
+    for this run. No row for a plain http target."""
+    for url in urls:
+        fingerprint = tls_fingerprint.client_ja4(url) if url else None
+        if fingerprint:
+            return [("TLS fingerprint", f"{fingerprint} {ui.dim('(JA4)')}")]
+    return []
+
+
 def _request_option_rows(options: RequestOptions) -> list:
     shown = options.describe()
     rows = []
@@ -573,7 +584,7 @@ def _write_csv(results: List[dict], path: str) -> None:
 def _discover_list(targets: List[str], user_agent: str, options: RequestOptions, workers: int,
                    csv_path: Optional[str], json_path: Optional[str]) -> None:
     rows = [("Targets", str(len(targets))), ("Checked at once", str(min(workers, len(targets))))]
-    ui.rows(rows + _request_option_rows(options), indent="")
+    ui.rows(rows + _tls_rows(*targets) + _request_option_rows(options), indent="")
     results: List[Optional[dict]] = [None] * len(targets)
     pool = ThreadPoolExecutor(max_workers=workers)
     try:
@@ -689,7 +700,8 @@ def discover(url: Optional[str], verbose: bool, debug: bool, user_agent: Optiona
 
     found = run_discovery(url, session=session, timeout=DEFAULT_TIMEOUT, probe=probe)
 
-    _print_target(url, found.http, _request_option_rows(options))
+    _print_target(url, found.http,
+                  _tls_rows(found.http.url if found.http else None, url) + _request_option_rows(options))
     if found.error:
         click.echo()
         ui.error(found.error)
@@ -1092,7 +1104,7 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
     total_payloads = sigtest.count_requests(plugins, placements)
     categories = len(plugins)
     extra = plugin_loader.extra_plugin_dirs()
-    target_rows = [("Target", ui.clean(url))] + _request_option_rows(options) + \
+    target_rows = [("Target", ui.clean(url))] + _tls_rows(url) + _request_option_rows(options) + \
         ([("Plugins from", ui.clean(", ".join(extra)))] if extra else []) + \
         [("Payloads", f"{payloads} in {categories} categor{'y' if categories == 1 else 'ies'}")]
     if placements != ["query"]:
@@ -1285,7 +1297,7 @@ def rate_limit(
     url = normalize_url(url)
     session = requests.Session()
     options.apply(session, url)
-    ui.rows([("Target", ui.clean(url))] + _request_option_rows(options), indent="")
+    ui.rows([("Target", ui.clean(url))] + _tls_rows(url) + _request_option_rows(options), indent="")
     if not yes:
         _confirm_rate_limit(url, method.upper(), rps, window)
     with ui.progress(rps * window, "Sending requests") as update:

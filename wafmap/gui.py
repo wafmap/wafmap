@@ -32,7 +32,7 @@ from .discovery import (
 )
 from .rate_limiter import MAX_RPS, MAX_RUNTIME_SECONDS, RATE_LIMIT_USER_AGENT, test_rate_limiter
 from .request_options import RequestOptionError, RequestOptions, build as build_request_options
-from .report import json_document, now_timestamp, render_html_report
+from .report import client_ja4, json_document, now_timestamp, render_html_report
 from . import signature_tests as sigtest
 from . import evasion
 from . import WEBSITE_URL, __version__, user_agent as wafmap_user_agent
@@ -708,8 +708,9 @@ HTML_PAGE = r"""<!doctype html>
     const reqOpts = (p) => ({
       headers: qs("#" + p + "-headers").value, cookie: qs("#" + p + "-cookie").value.trim(), proxy: qs("#" + p + "-proxy").value.trim(),
     });
-    // What a result says was sent: names only, never values.
+    // What a result says was sent: wafmap's own TLS fingerprint, then names only, never values.
     const optFacts = (d) => [
+      d.client_ja4 ? ["TLS fingerprint", d.client_ja4 + " (JA4" + (d.proxy ? "; a proxy that opens its own TLS connection shows the site its own)" : ")")] : null,
       (d.extra_headers || []).length ? ["Extra headers", d.extra_headers.join(", ") + " (values not shown)"] : null,
       (d.cookies || []).length ? ["Cookies", d.cookies.join(", ") + " (values not shown)"] : null,
       d.proxy ? ["Proxy", d.proxy] : null,
@@ -1393,6 +1394,13 @@ def run_rate_limit(payload: Dict[str, Any], on_progress=None, should_stop=None) 
     }
 
 
+def with_fingerprint(result: Dict[str, Any]) -> Dict[str, Any]:
+    """The result plus `client_ja4`, wafmap's own TLS fingerprint, for an https site: the page then
+    shows the value its reports carry."""
+    fingerprint = client_ja4(result)
+    return {**result, "client_ja4": fingerprint} if fingerprint else result
+
+
 def export_shape(data: Dict[str, Any]) -> Dict[str, Any]:
     """The web UI's result in the same shape as the CLI's --json export."""
     if data.get("command") != "test":
@@ -1527,7 +1535,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
         if error:
             # The first request failed or was refused, so nothing else was sent.
             return {**result, "error": error}, 409
-        return result, 200
+        return with_fingerprint(result), 200
 
     @app.after_request
     def report_problems(response: Response) -> Response:
@@ -1619,7 +1627,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
         payload = request.get_json(silent=True) or {}
         try:
             check_request("discover", payload)
-            return jsonify(run_discover(payload))
+            return jsonify(with_fingerprint(run_discover(payload)))
         except BadInput as exc:
             return jsonify({"error": str(exc)}), 400
         except requests.RequestException as exc:
