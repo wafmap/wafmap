@@ -14,6 +14,19 @@ Test traffic goes to the site you name and nowhere else. A site often redirects 
 
 In each case wafmap names the other host. If you are authorised to test it, run wafmap against that address.
 
+## What the site sees
+
+wafmap is a script and doesn't pretend to be a browser. Its User-Agent names it unless you set another, and its other headers and its TLS handshake are those of a Python program. Bot protection may flag or block it for that before a WAF rule or a rate limit is reached. The result then describes the bot protection, and either way it applies to a non-browser client.
+
+In releases after 1.4.1, wafmap names its own TLS fingerprint for an `https://` site, so its requests can be told apart in the site's logs. The value is the [JA4](https://github.com/FoxIO-LLC/ja4) of the TLS client hello wafmap sends. It is shown as "TLS fingerprint" in the terminal, the web UI and the HTML report, and as `client_ja4` at the end of the JSON export. `signatures` and `rate-limit` show it before they ask to continue.
+
+- **What it is for.** Many WAFs and CDNs log a JA4 for each client. Search the logs for the value to find the run, or exempt it from bot rules for the length of a test, so the result describes the WAF.
+- **Nothing is sent to work it out.** wafmap writes the client hello into memory with the same TLS settings its requests use and reads the fingerprint from that.
+- **One value for the whole run.** Every request has the same fingerprint, Evasion variants included, so protection that scores clients by TLS fingerprint treats a variant and the payload it came from alike.
+- **It can change.** It depends on the Python, OpenSSL and urllib3 that wafmap runs on, so it can differ between machines and after an upgrade. Take it from the run, not from an older report.
+- **Behind a proxy it is not what the site sees.** A proxy that opens its own TLS connection to the site, such as Burp or ZAP, shows the site its own fingerprint.
+- **It doesn't identify wafmap alone.** Another program with the same TLS library and settings has the same JA4. An exemption by fingerprint lets those through too: limit it to your address as well, and remove it after the test.
+
 ## Finding the vendors (`discover`)
 
 `discover` sends one request (two with `--probe`) and looks at response headers, cookies, DNS CNAMEs and the edge's IP ranges. Each signal comes from a detection plugin and is either strong or weak. Vendor plugins live in the wafmap Hub and cite the vendor documentation or public fingerprint behind each signal; their regular expressions are limited so that no plugin can make `discover` hang.
