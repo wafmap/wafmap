@@ -412,8 +412,12 @@ def install(fetcher: Fetcher, plan: Plan, progress: Optional[Callable[[int, int,
     from wafmap.plugins import _read_plugin
 
     root = data_dir()
-    root.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=".update-", dir=root))
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        staging = Path(tempfile.mkdtemp(prefix=".update-", dir=root))
+    except OSError as exc:
+        raise UpdateError(f"can't write to {root} ({_reason(exc)}); nothing was changed") from None
+    swapped = False
     try:
         installed: Dict[str, str] = {}
         by_path = {e.path: e for e in plan.index.entries}
@@ -448,6 +452,7 @@ def install(fetcher: Fetcher, plan: Plan, progress: Optional[Callable[[int, int,
         }
         before = read_state()
         _swap_folder(root, staging, "plugins")
+        swapped = True
         failed = None
         try:
             _swap_folder(root, staging, "techniques")
@@ -468,12 +473,23 @@ def install(fetcher: Fetcher, plan: Plan, progress: Optional[Callable[[int, int,
             temp = root / (SEEN_NAME + ".tmp")
             temp.write_text(json.dumps(seen) + "\n", encoding="utf-8")
             os.replace(temp, root / SEEN_NAME)
+    except OSError as exc:
+        # A full disk, a folder that can't be written: say so instead of a traceback.
+        if swapped:
+            raise UpdateError(f"the plugins were replaced, but the record of this update couldn't be written "
+                              f"to {root} ({_reason(exc)}); run wafmap plugins update again") from None
+        raise UpdateError(f"can't write to {root} ({_reason(exc)}); nothing was changed") from None
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     if failed is not None:
         raise UpdateError(f"the attack and vendor plugins were updated, but the technique plugins couldn't be "
-                          f"replaced ({failed.strerror or failed}); run wafmap plugins update again")
+                          f"replaced ({_reason(failed)}); run wafmap plugins update again")
     return plan
+
+
+def _reason(exc: OSError) -> str:
+    """The system's short reason for a file error ("Permission denied"), without the path."""
+    return exc.strerror or type(exc).__name__
 
 
 def _swap_folder(root: Path, staging: Path, name: str) -> None:
@@ -500,13 +516,16 @@ def reset() -> bool:
     The record of the newest index installed (seen.json) stays, so an older one can't be replayed."""
     root = data_dir()
     found = False
-    for path in (root / "plugins", root / "techniques", root / STATE_NAME):
-        if path.is_dir():
-            shutil.rmtree(path)
-            found = True
-        elif path.exists():
-            path.unlink()
-            found = True
+    try:
+        for path in (root / "plugins", root / "techniques", root / STATE_NAME):
+            if path.is_dir():
+                shutil.rmtree(path)
+                found = True
+            elif path.exists():
+                path.unlink()
+                found = True
+    except OSError as exc:
+        raise UpdateError(f"couldn't remove the downloaded plugins from {root} ({_reason(exc)})") from None
     return found
 
 

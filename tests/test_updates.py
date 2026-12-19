@@ -226,6 +226,61 @@ def test_reset_removes_downloads(site):
     assert "HUB_EXTRA" not in loaded() and updates.read_state() == {}
 
 
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs a folder the user can't write to")
+def test_a_data_folder_that_cannot_be_written_is_an_error_not_a_crash(site, tmp_path, monkeypatch):
+    site.add()
+    site.write()
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o555)
+    monkeypatch.setenv("WAFMAP_DATA_DIR", str(locked))
+    try:
+        result = update("--from", str(site.root))
+    finally:
+        locked.chmod(0o755)
+    assert result.exit_code == 1 and not isinstance(result.exception, OSError)
+    assert "can't write to" in result.output and "nothing was changed" in result.output
+    assert "Traceback" not in result.output and list(locked.iterdir()) == []
+
+
+def test_a_failed_write_after_the_download_changes_nothing(site, monkeypatch):
+    site.add()
+    site.write()
+    assert update("--from", str(site.root)).exit_code == 0
+    before = updates.read_state()
+    site.add(pid="extra-two", text=plugin_text(pid="extra-two", name="HUB_EXTRA_TWO"))
+    site.write(sequence=101)
+
+    def full_disk(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(updates, "_swap_folder", full_disk)
+    result = update("--from", str(site.root))
+    assert result.exit_code == 1 and "No space left on device" in result.output
+    assert "nothing was changed" in result.output
+    assert updates.read_state() == before and "HUB_EXTRA_TWO" not in loaded()
+    assert not list(updates.data_dir().glob(".update-*"))
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs a folder the user can't write to")
+def test_reset_that_cannot_remove_the_downloads_is_an_error_not_a_crash(site):
+    site.add()
+    site.write()
+    update("--from", str(site.root))
+    from wafmap.cli import cli
+
+    root = updates.data_dir()
+    root.chmod(0o555)
+    try:
+        result = CliRunner().invoke(cli, ["plugins", "reset"])
+    finally:
+        root.chmod(0o755)
+    assert result.exit_code == 1 and "couldn't remove the downloaded plugins" in result.output
+    assert not isinstance(result.exception, OSError)
+
+
 def test_list_shows_sources(site):
     site.add()
     site.write()

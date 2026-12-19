@@ -1555,7 +1555,11 @@ def plugins_reset() -> None:
     """Remove every plugin downloaded with `wafmap plugins update`. Bundled plugins stay."""
     from wafmap import updates
 
-    if updates.reset():
+    try:
+        removed = updates.reset()
+    except updates.UpdateError as exc:
+        raise click.ClickException(str(exc)) from None
+    if removed:
         ui.note(f"Removed the downloaded plugins from {updates.data_dir()}.")
     else:
         ui.note("No downloaded plugins to remove.")
