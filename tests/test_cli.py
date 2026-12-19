@@ -383,3 +383,105 @@ def test_cve_column_is_shown_only_when_a_result_has_one(capsys):
     assert "CVE" not in capsys.readouterr().out
     cli_mod._render_test_results("https://site.test", [dict(row, cve="CVE-2026-109618, CVE-2026-109619")], verbose=False)
     assert "CVE-2026-109618/109619" in capsys.readouterr().out
+
+
+# ---- report files, an address that can't be read, and values that are never shown ------------------
+
+def _report_path(kind, tmp_path):
+    return {"folder": str(tmp_path), "missing": str(tmp_path / "nowhere" / "out.json")}[kind]
+
+
+@pytest.mark.parametrize("command", [["discover", "a.test"], ["signatures", "a.test", "-y"], ["rate-limit", "a.test", "-y"]])
+@pytest.mark.parametrize("kind, message", [("folder", "is a folder"), ("missing", "doesn't exist")])
+def test_a_report_path_that_cannot_be_written_is_refused_before_anything_is_sent(monkeypatch, tmp_path, command,
+                                                                                kind, message):
+    cli_module = _import_cli_module(monkeypatch)
+
+    def never(*args, **kwargs):
+        raise AssertionError("a request was about to be sent")
+
+    monkeypatch.setattr(cli_module, "run_discovery", never)
+    monkeypatch.setattr(cli_module, "test_rate_limiter", never)
+    monkeypatch.setattr(cli_module.sigtest, "run_signature_test", never)
+
+    result = CliRunner().invoke(cli_module.cli, command + ["--json", _report_path(kind, tmp_path)])
+
+    assert result.exit_code == 2 and message in result.output and "Traceback" not in result.output
+
+
+def test_two_reports_cannot_name_the_same_file(monkeypatch, tmp_path):
+    cli_module = _import_cli_module(monkeypatch)
+    out = str(tmp_path / "report.out")
+    result = CliRunner().invoke(cli_module.cli, ["discover", "a.test", "--html", out, "--json", out])
+    assert result.exit_code == 2 and "--html and --json name the same file" in result.output
+
+
+def test_a_report_that_fails_while_saving_is_an_error_line_and_the_others_are_saved(monkeypatch, tmp_path):
+    cli_module = _import_cli_module(monkeypatch)
+    _list_discovery(cli_module, monkeypatch, [])
+
+    def disk_full(data, path):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(cli_module, "generate_html_report", disk_full)
+    html, out = tmp_path / "a.html", tmp_path / "a.json"
+
+    result = CliRunner().invoke(cli_module.cli, ["discover", "a.test", "--html", str(html), "--json", str(out)])
+
+    assert result.exit_code == 1 and "Traceback" not in result.output
+    assert "The HTML report couldn't be saved" in result.output and "No space left on device" in result.output
+    assert "Saved the JSON report" in result.output and json.loads(out.read_text(encoding="utf-8"))["target"]
+
+
+def test_discover_list_reports_a_line_that_is_not_an_address(monkeypatch, tmp_path):
+    cli_module = _import_cli_module(monkeypatch)
+    targets = tmp_path / "targets.txt"
+    targets.write_text("a.test\nhttp://[::1\n", encoding="utf-8")
+    result = CliRunner().invoke(cli_module.cli, ["discover", "-i", str(targets)])
+    assert result.exit_code == 2 and "Line 2" in result.output and "has no host name" in result.output
+
+
+def _echoing_site(cli_module, monkeypatch):
+    """run_discovery stub: a site that re-sets the cookie it was sent and names itself with the URL it got."""
+    from wafmap.discovery import FetchResult
+
+    def fake(url, session=None, timeout=5, probe=False):
+        headers = {"Set-Cookie": "session=SECRET-9f3a71; Path=/; HttpOnly", "Server": "nginx"}
+        waf = {"state": "not_blocked", "detail": "test request returned HTTP 200", "probe_sent": True,
+               "response_of": "test", "status_code": 200,
+               "response": {"url": url, "status_code": 200, "headers": dict(headers),
+                            "body_text": "signed in as SECRET-9f3a71", "body_start": "<p>SECRET-9f3a71", "body_chars": 26}}
+        return cli_module.Discovery(target=url, http=FetchResult(url=url, status_code=200, headers=headers,
+                                                                 header_chain=[headers], chain_urls=[url]),
+                                    dns=DnsResult(), evidence={}, waf=waf)
+    monkeypatch.setattr(cli_module, "run_discovery", fake)
+
+
+def test_a_cookie_value_the_site_sends_back_is_not_shown_or_saved(monkeypatch, tmp_path):
+    cli_module = _import_cli_module(monkeypatch)
+    _echoing_site(cli_module, monkeypatch)
+    out, html = tmp_path / "c.json", tmp_path / "c.html"
+
+    result = CliRunner().invoke(cli_module.cli, ["discover", "a.test", "--probe", "-d", "--cookie",
+                                                 "session=SECRET-9f3a71", "--json", str(out), "--html", str(html)])
+
+    assert result.exit_code == 0, result.output
+    saved = out.read_text(encoding="utf-8") + html.read_text(encoding="utf-8")
+    assert "SECRET-9f3a71" not in result.output and "SECRET-9f3a71" not in saved
+    assert "session=(not shown); Path=/; HttpOnly" in result.output and "session=(not shown)" in saved
+
+
+def test_a_password_in_the_target_url_is_not_shown_or_saved(monkeypatch, tmp_path):
+    cli_module = _import_cli_module(monkeypatch)
+    _echoing_site(cli_module, monkeypatch)
+    seen = {}
+    real = cli_module.run_discovery
+    monkeypatch.setattr(cli_module, "run_discovery", lambda url, **kwargs: seen.setdefault("url", url) and real(url, **kwargs))
+    out = tmp_path / "u.json"
+
+    result = CliRunner().invoke(cli_module.cli, ["discover", "https://user:s3cretpw@a.test/x", "-d", "--json", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert seen["url"] == "https://user:s3cretpw@a.test/x"  # still sent with it
+    assert "s3cretpw" not in result.output and "s3cretpw" not in out.read_text(encoding="utf-8")
+    assert json.loads(out.read_text(encoding="utf-8"))["target"] == "https://a.test/x"

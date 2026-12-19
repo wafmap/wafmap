@@ -1013,3 +1013,100 @@ def test_gui_no_token_with_allow_remote_warns_there_is_no_login(monkeypatch, cap
     _capture_app(monkeypatch)
     gui.main(["--host", "0.0.0.0", "--allow-remote", "--no-browser", "--no-token"])
     assert "It has no login: anyone who can reach it" in capsys.readouterr().err
+
+
+# ---- requests the web UI must answer plainly ------------------------------------------------------
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("path", ["/api/discover", "/api/test", "/api/rate-limit", "/api/jobs", "/api/report"])
+@pytest.mark.parametrize("body", ["[1]", '"text"', "5", "true"])
+def test_gui_refuses_a_json_body_that_is_not_an_object(path, body):
+    response = create_app().test_client().post(path, data=body, content_type="application/json")
+    assert response.status_code == 400 and response.get_json() == {"error": "Send the request as a JSON object."}
+
+
+def test_gui_token_check_answers_401_for_a_token_that_is_not_ascii():
+    client = create_app(token="s3cret-token").test_client()
+    assert client.get("/?token=%C3%A9").status_code == 401
+    client.set_cookie("wafmap_token", "é")
+    assert client.get("/api/health").status_code == 401
+    assert client.get("/?token=s3cret-token").status_code == 302  # the right one still gets in
+
+
+@pytest.mark.parametrize("payload, message", [
+    ({"url": "http://[::1"}, "is not a valid URL or host name"),
+    ({"url": "http://a..b.invalid/"}, "is not a valid URL or host name"),
+    ({"url": "example.com", "user_agent": 5}, "The User-Agent must be text."),
+    ({"url": "example.com", "headers": "X-Note: snow☃man"}, "can't carry"),
+])
+def test_gui_refuses_what_it_cannot_send(monkeypatch, payload, message):
+    monkeypatch.setattr("wafmap.gui.run_discover", lambda payload: pytest.fail("a request was about to be sent"))
+    response = create_app().test_client().post("/api/discover", json=payload)
+    assert response.status_code == 400 and message in response.get_json()["error"]
+
+
+def test_gui_rate_limit_refuses_another_method_and_reads_null_as_the_default(monkeypatch):
+    import wafmap.gui as gui
+
+    client = create_app().test_client()
+    refused = client.post("/api/rate-limit", json={"url": "example.com", "confirmed": True, "method": "DELETE"})
+    assert refused.status_code == 400 and refused.get_json()["error"] == "The method must be GET or POST."
+
+    seen = {}
+    monkeypatch.setattr(gui, "test_rate_limiter", lambda **kwargs: seen.update(kwargs) or {"error": None, "statuses": {}})
+    answered = client.post("/api/rate-limit", json={"url": "example.com", "confirmed": True, "rps": "null",
+                                                    "window": "null", "timeout": "null", "concurrency": "null"})
+    assert answered.status_code == 200, answered.get_json()
+    assert (seen["rps"], seen["window"], seen["timeout"], seen["concurrency"]) == (10, 5, gui.DEFAULT_TIMEOUT, None)
+
+
+def test_gui_discover_reads_a_null_timeout_as_the_default(monkeypatch):
+    import wafmap.gui as gui
+    from wafmap.discovery import Discovery, DnsResult, FetchResult
+
+    seen = {}
+
+    def fake(url, session=None, timeout=5, probe=False):
+        seen["timeout"] = timeout
+        headers = {"Set-Cookie": "session=SECRET-9f3a71; Path=/"}
+        return Discovery(target=url, http=FetchResult(url=url, status_code=200, headers=headers), dns=DnsResult(),
+                         evidence={}, waf={"state": "not_run", "detail": "not tested", "response": {"headers": headers}})
+
+    monkeypatch.setattr(gui, "run_discovery", fake)
+    response = create_app().test_client().post("/api/discover", json={
+        "url": "https://user:s3cretpw@example.com/", "timeout": "null", "cookie": "session=SECRET-9f3a71"})
+
+    assert response.status_code == 200 and seen["timeout"] == gui.DEFAULT_TIMEOUT
+    text = response.get_data(as_text=True)
+    # What the page shows, and what its reports are made from, carries neither secret.
+    assert "SECRET-9f3a71" not in text and "s3cretpw" not in text
+    assert response.get_json()["target"] == "https://example.com/"
+    assert response.get_json()["waf_test"]["response"]["headers"]["Set-Cookie"] == "session=(not shown); Path=/"
+
+
+@pytest.mark.parametrize("value", ["70000", "-5", "http", "8000.5"])
+def test_gui_port_must_be_a_port(value, capsys):
+    import wafmap.gui as gui
+
+    with pytest.raises(SystemExit) as stopped:
+        gui.main(["--no-browser", "--port", value])
+    assert stopped.value.code == 2 and "the port must be a number from 0 to 65535" in capsys.readouterr().err
+
+
+def test_gui_run_again_repeats_what_was_run():
+    import wafmap.gui as gui
+
+    page = gui.page_html()
+    # Discover: the test request goes again only if the last run sent it. A refused normal request
+    # gives state "inconclusive" with probe_sent false, which must not turn into a probe.
+    assert 'runDiscover((lastResult.discover?.waf_test || {}).probe_sent === true)' in page
+    assert 'state !== "not_run"' not in page
+    # A refused normal request's response is not headed as a test request's.
+    assert 'testResponse(waf.response, waf.response_of)' in page and '"Normal request response"' in page
+    # Signature gaps and Rate limits: request options are read when the run starts, not when it was set up.
+    assert page.count("withOptions(body, ") == 2
+    for setup in ("const body = {\n        url: site, delay:", "const body = { url: site, method:"):
+        start = page.index(setup)
+        assert "reqOpts()" not in page[start:page.index("askConfirm(", start)]

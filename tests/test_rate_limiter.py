@@ -3,6 +3,7 @@ from threading import Lock
 
 import pytest
 import requests
+import urllib3
 
 import wafmap.rate_limiter as rate_limiter
 
@@ -221,6 +222,80 @@ def test_rate_limiter_keeps_to_the_schedule(monkeypatch):
     summary = _run(monkeypatch, _FakeSession([200]), rps=50, window=1, concurrency=10)
 
     assert 45 <= summary["throughput_rps"] <= 55
+    assert summary["below_target_rate"] is False and summary["rate_note"] is None
+
+
+def test_the_rate_is_timed_as_requests_leave_not_as_they_are_queued(monkeypatch):
+    class SlowSession(_FakeSession):
+        def request(self, method, url, timeout=5, allow_redirects=True):
+            if not allow_redirects:
+                REAL_SLEEP(0.05)
+            return super().request(method, url, timeout, allow_redirects)
+
+    monkeypatch.setattr(rate_limiter.time, "sleep", REAL_SLEEP)
+    summary = _run(monkeypatch, SlowSession([200]), rps=40, window=1, concurrency=1)
+
+    # One worker and 0.05 s an answer: about 20 a second leave, however fast they were queued.
+    assert summary["throughput_rps"] < 30
+    assert summary["below_target_rate"] is True
+    assert "not the 40 asked for" in summary["rate_note"] and "for 1 worker to keep up" in summary["rate_note"]
+    assert summary["rate_limit_detected"] is False and summary["requests_sent"] == 40
+
+
+class _RedirectedAsGet(_FakeSession):
+    """The first request is redirected with a 302, so the client asked the final address with GET.
+    The next request without redirects is the check with the run's own method and gets `recheck`."""
+
+    def __init__(self, statuses, recheck):
+        super().__init__(statuses, first_url="https://example.com/form")
+        self._recheck, self._rechecked = recheck, False
+
+    def request(self, method, url, timeout=5, allow_redirects=True):
+        if allow_redirects:
+            response = super().request(method, url, timeout, allow_redirects)
+            response.request = type("Sent", (), {"method": "GET"})()
+            return response
+        with self._lock:
+            first_check = not self._rechecked
+            self._rechecked = True
+            if first_check:
+                self.calls.append((method, url, allow_redirects))
+        if first_check:
+            return _FakeResponse(self._recheck, url=url)
+        return super().request(method, url, timeout, allow_redirects)
+
+
+def test_a_post_run_checks_post_at_the_address_a_redirect_led_to(monkeypatch):
+    session = _RedirectedAsGet([405], recheck=405)
+    summary = _run(monkeypatch, session, method="POST")
+
+    assert "HTTP 405" in summary["error"] and "doesn't accept POST requests" in summary["error"]
+    assert session.calls == [("POST", "https://example.com", True), ("POST", "https://example.com/form", False)]
+    assert summary["requests_sent"] == 0
+
+
+def test_a_post_run_goes_on_when_the_redirected_address_takes_post(monkeypatch):
+    session = _RedirectedAsGet([200], recheck=200)
+    summary = _run(monkeypatch, session, method="POST", rps=3)
+
+    assert summary["error"] is None and summary["first_status"] == 200 and summary["requests_sent"] == 3
+    assert session.calls[1:] == [("POST", "https://example.com/form", False)] * 4  # the check, then the burst
+
+
+@pytest.mark.parametrize("error", [ValueError, urllib3.exceptions.LocationParseError, UnicodeError])
+def test_an_address_the_client_cannot_read_is_an_error_not_a_crash(monkeypatch, error):
+    # What requests and urllib3 raise for a redirect to "http://[::1" or "http://a..b/": not a RequestException.
+    session = _FakeSession([200], first=error)
+    summary = _run(monkeypatch, session)
+
+    assert summary["error"].startswith("The first request failed") and len(session.calls) == 1
+
+
+def test_a_response_the_client_cannot_read_mid_burst_counts_as_no_answer(monkeypatch):
+    summary = _run(monkeypatch, _FakeSession([200, 200, ValueError]), rps=9)
+
+    assert summary["error"] is None
+    assert summary["statuses"] == {"200": 6, "ERR": 3}
 
 
 def test_rate_limiter_stops_when_asked(monkeypatch):

@@ -17,15 +17,24 @@ from contextlib import contextmanager
 from typing import Iterable, Optional, Set
 from urllib.parse import urljoin, urlsplit
 
+import idna
 from urllib3.util import parse_url
 
 
 def host(url: str) -> str:
-    """The URL's host name, lowercased, or "" when it has none or can't be read."""
+    """The URL's host name, lowercased, or "" when it has none or can't be read. A name with
+    non-ASCII letters is given in its ASCII form (xn--...), encoded the way the HTTP client does:
+    that is the name it sends to and reports back, so the two compare equal."""
     try:
-        return (urlsplit(url or "").hostname or "").lower()
+        name = (urlsplit(url or "").hostname or "").lower()
     except ValueError:
         return ""
+    if name.isascii():
+        return name
+    try:
+        return idna.encode(name, uts46=True).decode("ascii").lower()
+    except UnicodeError:  # not a name the client can send either; idna's own error is a UnicodeError
+        return name
 
 
 def client_url(url: str) -> Optional[str]:

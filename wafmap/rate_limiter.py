@@ -4,7 +4,9 @@ Rate-limit probe. One first request, then a paced burst.
 
 The first request follows redirects to find the real address, and must not
 already be blocked, failing, or answered with HTTP 405 (the address doesn't
-take that method): otherwise nothing can be measured and the run stops there. It also stops when that address is on another host than the one
+take that method): otherwise nothing can be measured and the run stops there. A
+redirect can turn a POST into a GET, so a POST run then asks the final address
+once more, with POST, before the burst. It also stops when that address is on another host than the one
 named (other than the same name with or without "www."; see scope.py): the
 burst is only ever sent to the site that was named. The burst then goes
 straight to that address, redirects not followed, so the target gets exactly
@@ -17,6 +19,11 @@ is the only evidence and no rate-limit header came with it, the summary's
 `limited_note` says the result may be an overload instead. Rate-limit headers
 are reported as information: a site can advertise a limit without enforcing
 it at the tested rate.
+
+`throughput_rps` is the rate requests really left at, timed as each one is
+sent. When the workers are all waiting for slow responses the burst falls
+behind its schedule: `below_target_rate` is then set and `rate_note` says so,
+because a result at 3 requests per second says nothing about 10.
 
 This module prints nothing: progress goes to on_progress.
 """
@@ -33,7 +40,7 @@ import requests
 
 from . import scope
 from .body_limit import bounded_bodies
-from .discovery import FetchResult, block_page_matcher, describe_request_error
+from .discovery import REQUEST_ERRORS, FetchResult, block_page_matcher, describe_request_error
 
 # Guard-rails (see README, "wafmap rate-limit"):
 # a run never lasts longer than this, however slow the target is,
@@ -48,6 +55,8 @@ STOP_AFTER_CONSECUTIVE_429 = STOP_AFTER_CONSECUTIVE_LIMITED  # Older name.
 LIMIT_STATUSES = {403, 503}
 # A first response with one of these means the run cannot measure anything.
 UNUSABLE_FIRST = {401, 403, 406, 429, 451}
+# Below this share of the rate asked for, the result is reported for the rate that was reached.
+TARGET_RATE_SHARE = 0.9
 
 TRACKED_HEADERS = (
     "retry-after",
@@ -73,6 +82,17 @@ def limited_note(summary: dict) -> Optional[str]:
     if kinds != {"HTTP 503"} or summary.get("advertised_limits") or summary.get("rate_limit_headers"):
         return None
     return OVERLOAD_NOTE
+
+
+def rate_note(summary: dict) -> Optional[str]:
+    """Why the result is for a lower rate than the one asked for; None when the burst kept to its rate."""
+    if not summary.get("below_target_rate"):
+        return None
+    workers = summary.get("worker_threads")
+    return (f"Requests went out at {_rate(float(summary.get('throughput_rps') or 0))} per second, not the "
+            f"{summary.get('rps')} asked for: responses came back too slowly for {workers} "
+            f"worker{'' if workers == 1 else 's'} to keep up. The result is for the lower rate. "
+            "More workers, or a lower rate, give a run that keeps to its rate.")
 
 
 def estimate_note(summary: dict) -> Optional[str]:
@@ -137,11 +157,14 @@ def _fetch_result(resp) -> FetchResult:
 
 def _first_request(session, url: str, method: str, timeout: int, match_block) -> dict:
     """Follow redirects once; return the address to test, or why nothing can be measured."""
-    try:
-        resp = session.request(method, url, timeout=timeout, allow_redirects=True)
-    except requests.RequestException as exc:
+    def failed(exc) -> dict:
         return {"error": f"The first request failed: {describe_request_error(exc, url, timeout)} "
                          "Nothing else was sent.", "status_code": None, "final_url": url}
+
+    try:
+        resp = session.request(method, url, timeout=timeout, allow_redirects=True)
+    except REQUEST_ERRORS as exc:
+        return failed(exc)
     code = resp.status_code
     final_url = str(getattr(resp, "url", "") or url)
     other = scope.elsewhere(url, final_url)
@@ -149,6 +172,15 @@ def _first_request(session, url: str, method: str, timeout: int, match_block) ->
         # The burst goes to the address the first request ends at, so that must be the site named.
         return {"error": scope.elsewhere_note(other, "the burst") + " Nothing else was sent.",
                 "status_code": code, "final_url": final_url, "redirected": True}
+    redirected = bool(getattr(resp, "history", None)) and final_url != url
+    if redirected and method != "GET" and getattr(getattr(resp, "request", None), "method", method) != method:
+        # A 301, 302 or 303 made the client ask the final address with GET, so the answer above says
+        # nothing about this method there. Ask once more, as the burst will: same method, no redirects.
+        try:
+            resp = session.request(method, final_url, timeout=timeout, allow_redirects=False)
+        except REQUEST_ERRORS as exc:
+            return failed(exc)
+        code = resp.status_code
     block = match_block(_fetch_result(resp))
     error = None
     if code == 405 and not block:
@@ -159,8 +191,7 @@ def _first_request(session, url: str, method: str, timeout: int, match_block) ->
         error = (f"The first request was already refused ({why}), so rate limiting can't be measured. "
                  "Nothing else was sent. The site may be blocking this User-Agent or your network, "
                  "or it may be down.")
-    return {"error": error, "status_code": code, "final_url": final_url,
-            "redirected": bool(getattr(resp, "history", None)) and final_url != url}
+    return {"error": error, "status_code": code, "final_url": final_url, "redirected": redirected}
 
 
 def test_rate_limiter(
@@ -225,8 +256,8 @@ def _measure(url, method, rps, window, timeout, concurrency, on_progress, sessio
         return {**base, "error": first["error"], "statuses": {}, "requests_sent": 0, "responses_received": 0,
                 "rate_limit_detected": False, "rate_limited_requests": 0, "rate_limited_percentage": 0.0,
                 "rate_limit_headers": {}, "advertised_limits": {}, "duration_seconds": 0.0,
-                "throughput_rps": 0.0, "stopped_at_time_limit": False, "stopped_after_rate_limiting": False,
-                "stopped_by_user": False}
+                "throughput_rps": 0.0, "below_target_rate": False, "rate_note": None,
+                "stopped_at_time_limit": False, "stopped_after_rate_limiting": False, "stopped_by_user": False}
     target = first["final_url"]
     first_status = first["status_code"]
 
@@ -236,6 +267,7 @@ def _measure(url, method, rps, window, timeout, concurrency, on_progress, sessio
     statuses: Dict[str, int] = defaultdict(int)
     limited_by: Dict[str, int] = defaultdict(int)
     headers_seen: Dict[str, Dict[str, str]] = {}
+    sent_at: List[float] = []  # when each request left, for the rate that was really reached
     state = {"sent": 0, "in_a_row": 0, "limited_from": None, "limited_at": None, "limited_how": None,
              "ok_seen": False, "errors_from": None}
     start = time.monotonic()
@@ -257,9 +289,10 @@ def _measure(url, method, rps, window, timeout, concurrency, on_progress, sessio
             return
         with lock:
             state["sent"] += 1
+            sent_at.append(time.monotonic())
         try:
             resp = session.request(method, target, timeout=timeout, allow_redirects=False)
-        except requests.RequestException:
+        except REQUEST_ERRORS:  # a response the client can't read (a malformed Location) counts as no answer
             with lock:
                 statuses["ERR"] += 1
                 state["in_a_row"] = 0
@@ -295,7 +328,6 @@ def _measure(url, method, rps, window, timeout, concurrency, on_progress, sessio
 
     stopped_at_limit = False
     futures = []
-    send_end = start
     executor = ThreadPoolExecutor(max_workers=max_workers)
     try:
         for seq in range(1, total_requests + 1):
@@ -312,7 +344,6 @@ def _measure(url, method, rps, window, timeout, concurrency, on_progress, sessio
                 stopped_at_limit = True
                 break
             futures.append(executor.submit(send, seq))
-            send_end = time.monotonic()
             report()
         try:
             for future in as_completed(futures, timeout=max(0.0, deadline - time.monotonic())):
@@ -332,7 +363,10 @@ def _measure(url, method, rps, window, timeout, concurrency, on_progress, sessio
         final = dict(statuses)
         limited_counts = dict(limited_by)
         sent = state["sent"]
+        left = sorted(sent_at)
     received = sum(final.values())
+    # n requests span n - 1 intervals. Requests that all left in the same instant give no rate.
+    throughput = round((len(left) - 1) / (left[-1] - left[0]), 2) if len(left) > 1 and left[-1] > left[0] else 0.0
     limited = sum(limited_counts.values())
     errors = final.get("ERR", 0)
 
@@ -363,9 +397,11 @@ def _measure(url, method, rps, window, timeout, concurrency, on_progress, sessio
         "advertised_limits": dict(sorted(headers_seen.items())),
         # First value of each header, as before.
         "rate_limit_headers": {name: seen["first"] for name, seen in sorted(headers_seen.items())},
-        # The rate requests went out at: n requests on the schedule span n - 1 intervals.
-        "throughput_rps": round((sent - 1) / (send_end - start), 2) if sent > 1 and send_end > start else 0.0,
+        # The rate requests left at, timed as each one was sent (not as it was queued).
+        "throughput_rps": throughput,
+        "below_target_rate": 0 < throughput < rps * TARGET_RATE_SHARE,
     }
+    result["rate_note"] = rate_note(result)
     result["estimated_limit"] = estimate_limit(result)
     result["estimate_note"] = estimate_note(result)
     result["limited_note"] = limited_note(result)

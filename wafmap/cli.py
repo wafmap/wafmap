@@ -9,7 +9,7 @@ import signal
 import textwrap
 from importlib import resources, metadata
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import List, Set, Optional, Any, Tuple
+from typing import Dict, List, Set, Optional, Any, Tuple
 from urllib.parse import urlparse
 
 import click
@@ -31,6 +31,7 @@ from .rate_limiter import (
     estimate_limit,
     estimate_note,
     limited_note,
+    rate_note,
     MAX_RPS,
     MAX_RUNTIME_SECONDS,
     RATE_LIMIT_USER_AGENT,
@@ -39,6 +40,7 @@ from .rate_limiter import (
 )
 from .report import generate_html_report, generate_json_report, now_timestamp
 from . import ui
+from . import scope
 from . import evasion
 from . import tls_fingerprint
 from . import signature_tests as sigtest
@@ -394,24 +396,57 @@ def _handle_discover_output(
         click.echo()
         ui.note("Add -v to see the evidence behind each vendor.")
 
-    if html:
-        generate_html_report(result, html)
-    if json:
-        generate_json_report(result, json)
-    if csv_path:
-        _write_csv([result], csv_path)
-    _print_saved(html, json, csv_path)
+    _save_reports(result, html, json, csv_path)
 
 
-def _print_saved(html: Optional[str], json: Optional[str], csv_path: Optional[str] = None) -> None:
-    if html or json or csv_path:
+def _check_outputs(**outputs: Optional[str]) -> None:
+    """Refuse a report path that can't be written, before anything is sent: the run's results would
+    otherwise be lost when it ends. Keyword names are the options (html, json, csv)."""
+    seen: Dict[str, str] = {}
+    for name, path in outputs.items():
+        if not path:
+            continue
+        option = f"--{name}"
+        folder = os.path.dirname(path) or "."
+        if os.path.isdir(path):
+            raise click.UsageError(f"{option} {path} is a folder. Give the report a file name.")
+        if not os.path.isdir(folder):
+            raise click.UsageError(f"{option} {path} can't be written: the folder {folder} doesn't exist.")
+        if not os.access(path if os.path.exists(path) else folder, os.W_OK):
+            raise click.UsageError(f"{option} {path} can't be written: permission denied.")
+        if not os.path.exists(path) or os.path.isfile(path):
+            real = os.path.realpath(path)
+            if real in seen:
+                raise click.UsageError(f"{seen[real]} and {option} name the same file ({path}). "
+                                       "Give each report its own file.")
+            seen[real] = option
+
+
+def _save_reports(data: dict, html: Optional[str] = None, json: Optional[str] = None,
+                  csv_path: Optional[str] = None, csv_rows: Optional[List[dict]] = None) -> None:
+    """Write the reports asked for and say where they went. One that can't be written (the disk
+    filled, the folder went away during the run) is an error line, the others are still saved, and
+    the command ends with status 1."""
+    writers = (("HTML", html, lambda: generate_html_report(data, html)),
+               ("JSON", json, lambda: generate_json_report(data, json)),
+               ("CSV", csv_path, lambda: _write_csv([data] if csv_rows is None else csv_rows, csv_path)))
+    saved, failed = [], []
+    for kind, path, write in writers:
+        if not path:
+            continue
+        try:
+            write()
+            saved.append((kind, path))
+        except OSError as exc:
+            failed.append(f"The {kind} report couldn't be saved to {path} ({exc.strerror or type(exc).__name__}).")
+    if saved or failed:
         click.echo()
-    if html:
-        ui.saved("HTML", html)
-    if json:
-        ui.saved("JSON", json)
-    if csv_path:
-        ui.saved("CSV", csv_path)
+    for kind, path in saved:
+        ui.saved(kind, path)
+    for message in failed:
+        ui.error(message)
+    if failed:
+        raise SystemExit(1)
 
 
 def _print_target(url: str, http, extra_rows: Optional[list] = None) -> None:
@@ -520,7 +555,7 @@ def _read_targets(path: str) -> List[str]:
         if any(ch.isspace() for ch in line) or any(ord(ch) < 32 for ch in line):
             raise click.UsageError(f"Line {number} of {path} isn't a single URL or host name: {ui.truncate(line, 80)!r}.")
         url = normalize_url(line)
-        if not urlparse(url).hostname:
+        if not scope.host(url):  # also an address that can't be parsed, such as http://[::1
             raise click.UsageError(f"Line {number} of {path} has no host name: {ui.truncate(line, 80)!r}.")
         if url not in targets:
             targets.append(url)
@@ -537,10 +572,11 @@ def _discover_one(url: str, user_agent: str, options: RequestOptions) -> dict:
     session.headers["User-Agent"] = user_agent
     try:
         options.apply(session, url)
-        found = run_discovery(url, session=session, timeout=DEFAULT_TIMEOUT)
+        private = options.private(url)
+        found = private.clean(run_discovery(url, session=session, timeout=DEFAULT_TIMEOUT))
         return _discover_result(found, False, False, user_agent)
     except Exception as exc:  # one broken site must not stop the list
-        return {"command": "discover", "target": url, "error": f"wafmap couldn't check this site ({type(exc).__name__}).",
+        return {"command": "discover", "target": options.private(url).clean(url), "error": f"wafmap couldn't check this site ({type(exc).__name__}).",
                 "groups": {}, "possible": [], "evidence": {}, "timestamp": now_timestamp()}
     finally:
         session.close()
@@ -593,7 +629,7 @@ def _discover_list(targets: List[str], user_agent: str, options: RequestOptions,
             for done, future in enumerate(as_completed(futures), 1):
                 index = futures[future]
                 results[index] = future.result()
-                update(done, urlparse(targets[index]).hostname or "")
+                update(done, scope.host(targets[index]))
     except KeyboardInterrupt:
         pool.shutdown(wait=False, cancel_futures=True)
         raise click.Abort()
@@ -610,7 +646,7 @@ def _discover_list(targets: List[str], user_agent: str, options: RequestOptions,
             cells.append(", ".join(names) if names else ui.dim("none"))
         code = result.get("status_code")
         answer = f"HTTP {code}" if code else click.style("no answer", fg=ui.CAUTION)
-        body.append([ui.clean(urlparse(result["target"]).hostname or result["target"]), answer] + cells)
+        body.append([ui.clean(scope.host(result["target"]) or result["target"]), answer] + cells)
     ui.table(["Site", "Response", "CDN / edge", "WAF", "Bot protection", "Other"], body, shrink=0)
 
     no_answer = [r for r in finished if not r.get("status_code")]
@@ -630,18 +666,9 @@ def _discover_list(targets: List[str], user_agent: str, options: RequestOptions,
         ui.note("Sites with no answer may still show vendors from DNS and IP ranges. "
                 "Run discover on one of them to see why.")
 
-    if csv_path:
-        _write_csv(finished, csv_path)
-    if json_path:
-        generate_json_report({"command": "discover", "mode": "list", "timestamp": now_timestamp(),
-                              "user_agent": user_agent, "targets": len(finished), "results": finished,
-                              **options.describe()}, json_path)
-    if csv_path or json_path:
-        click.echo()
-    if csv_path:
-        ui.saved("CSV", csv_path)
-    if json_path:
-        ui.saved("JSON", json_path)
+    _save_reports({"command": "discover", "mode": "list", "timestamp": now_timestamp(),
+                   "user_agent": user_agent, "targets": len(finished), "results": finished,
+                   **options.describe()}, json=json_path, csv_path=csv_path, csv_rows=finished)
 
 
 @cli.command("discover", short_help="Find the CDN, WAF and bot protection in front of a site.")
@@ -682,6 +709,7 @@ def discover(url: Optional[str], verbose: bool, debug: bool, user_agent: Optiona
         raise click.UsageError("Give a URL, or a file of targets with -i, not both." if url
                                else "Give a URL to check, or a file of targets with -i.")
     options = _request_options(headers, cookie, proxy, "Set the User-Agent with -u, not -H.")
+    _check_outputs(html=html, json=json, csv=csv_path)
     if input_file:
         if probe:
             raise click.UsageError("--probe sends attack strings, so it isn't available with -i. "
@@ -698,7 +726,9 @@ def discover(url: Optional[str], verbose: bool, debug: bool, user_agent: Optiona
     session.headers.update({"User-Agent": final_user_agent})
     options.apply(session, url)
 
-    found = run_discovery(url, session=session, timeout=DEFAULT_TIMEOUT, probe=probe)
+    private = options.private(url)
+    found = private.clean(run_discovery(url, session=session, timeout=DEFAULT_TIMEOUT, probe=probe))
+    url = private.clean(url)  # from here on only shown and saved
 
     _print_target(url, found.http,
                   _tls_rows(found.http.url if found.http else None, url) + _request_option_rows(options))
@@ -715,15 +745,9 @@ def discover(url: Optional[str], verbose: bool, debug: bool, user_agent: Optiona
                 "timestamp": now_timestamp(),
                 **options.describe(),
             }
-            if html:
-                generate_html_report(error_data, html)
-            if json:
-                generate_json_report(error_data, json)
-            if csv_path:
-                _write_csv([error_data], csv_path)
             if debug:
                 _print_discover_debug(found)
-            _print_saved(html, json, csv_path)
+            _save_reports(error_data, html, json, csv_path)
             # Nothing was learnt about the site, so a script can tell: status 1, as signatures and
             # rate-limit give when their first request fails. Reports are saved first.
             raise SystemExit(1)
@@ -1055,10 +1079,13 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
             raise click.UsageError(f"{', '.join(given)} only works with --evasion.")
     evasion_controls = evasion_controls.lower()
     options = _request_options(headers, cookie, proxy, "Set the User-Agent with -u, not -H.")
+    _check_outputs(html=html, json=json)
     session = get_session()
     final_user_agent = get_user_agent(user_agent)
     session.headers.update({"User-Agent": final_user_agent})
     options.apply(session, url)
+    private = options.private(url)
+    shown_url = private.clean(url)  # the target as it is printed and saved
 
     sort_column = sort_column.lower()
     if sort_column == "code" and not verbose:
@@ -1106,7 +1133,7 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
     total_payloads = sigtest.count_requests(plugins, placements)
     categories = len(plugins)
     extra = plugin_loader.extra_plugin_dirs()
-    target_rows = [("Target", ui.clean(url))] + _tls_rows(url) + _request_option_rows(options) + \
+    target_rows = [("Target", ui.clean(shown_url))] + _tls_rows(url) + _request_option_rows(options) + \
         ([("Plugins from", ui.clean(", ".join(extra)))] if extra else []) + \
         [("Payloads", f"{payloads} in {categories} categor{'y' if categories == 1 else 'ies'}")]
     if placements != ["query"]:
@@ -1125,7 +1152,7 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
                    f"if the WAF blocks enough payloads to need more, it sends none. Raise the limit with "
                    f"--max-evasion-requests {evasion_need}, or narrow it with --only or --techniques.")
     if not yes:
-        _confirm_signatures(url, total_payloads, delay, evasion_most)
+        _confirm_signatures(shown_url, total_payloads, delay, evasion_most)
 
     with ui.progress(total_payloads, "Sending payloads") as update:
         sent = [0]
@@ -1140,19 +1167,22 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
         run = sigtest.run_signature_test(url, plugins, session, timeout, on_progress=progress,
                                          delay=delay, on_wait=waiting, placements=placements,
                                          on_planned=lambda n: update(sent[0], "", total=n))
-    baseline, rows = run["baseline"], run["rows"]
-    summary = sigtest.summarize(rows, run["planned"])
     evasion_result = None
     if evasion_on:
         evasion_result = _run_evasion(url, run, plugins, techniques, session, timeout, delay, evasion_controls,
                                       max_evasion_requests)
+    # Everything below is printed or saved: without the values given for cookies and credential
+    # headers, which the site's responses may carry back.
+    run, evasion_result = private.clean(run), private.clean(evasion_result)
+    baseline, rows = run["baseline"], run["rows"]
+    summary = sigtest.summarize(rows, run["planned"])
 
     sorted_rows = _sort_test_rows(rows, sort_column)
     if baseline["error"]:
         click.echo()
         ui.error(baseline["error"])
     else:
-        _render_test_results(url, sorted_rows, verbose)
+        _render_test_results(shown_url, sorted_rows, verbose)
         stopped = (run["stopped"] or "").replace(
             sigtest.RATE_LIMIT_HINT, "Add --delay SECONDS (for example --delay 2) to stay under the site's rate limit.")
         _print_test_summary(summary, baseline, stopped or None, run)
@@ -1162,7 +1192,7 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
 
     export_data = {
         "command": "signatures",
-        "target": url,
+        "target": shown_url,
         "timestamp": now_timestamp(),
         "summary": summary,
         "baseline": {"status_code": baseline["status_code"], "blocked": baseline["blocked"],
@@ -1205,11 +1235,7 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
         export_data["evasion"] = evasion.export(evasion_result, {
             "controls": evasion_controls, "max_requests": max_evasion_requests,
             "techniques": techniques_spec or "all"})
-    if html:
-        generate_html_report(export_data, html)
-    if json:
-        generate_json_report(export_data, json)
-    _print_saved(html, json)
+    _save_reports(export_data, html, json)
     if baseline["error"]:
         raise SystemExit(1)
 
@@ -1232,7 +1258,7 @@ def _confirm_rate_limit(url: str, method: str, rps: int, window: int) -> None:
     """Show what is about to be sent and require an explicit yes."""
     total = rps * window
     click.echo(err=True)
-    click.echo(ui.bold(f"This sends {total} {method} requests to {url} in {window} s ({rps} per second), "
+    click.echo(ui.bold(f"This sends {total} {method} requests to {ui.clean(url)} in {window} s ({rps} per second), "
                        "after one first request."), err=True)
     ui.warning("That is real load on the target. Only continue if you are authorised to test it.")
     click.echo(ui.dim(f"Requests identify themselves as \"{RATE_LIMIT_USER_AGENT}\". Nothing more is sent if the "
@@ -1296,12 +1322,15 @@ def rate_limit(
         )
     options = _request_options(headers, cookie, proxy,
                                f"rate-limit always sends the User-Agent \"{RATE_LIMIT_USER_AGENT}\". Remove it from -H.")
+    _check_outputs(html=html, json=json)
     url = normalize_url(url)
     session = requests.Session()
     options.apply(session, url)
-    ui.rows([("Target", ui.clean(url))] + _tls_rows(url) + _request_option_rows(options), indent="")
+    private = options.private(url)
+    shown_url = private.clean(url)  # the target as it is printed and saved
+    ui.rows([("Target", ui.clean(shown_url))] + _tls_rows(url) + _request_option_rows(options), indent="")
     if not yes:
-        _confirm_rate_limit(url, method.upper(), rps, window)
+        _confirm_rate_limit(shown_url, method.upper(), rps, window)
     with ui.progress(rps * window, "Sending requests") as update:
         summary = test_rate_limiter(
             url=url,
@@ -1313,6 +1342,7 @@ def rate_limit(
             on_progress=lambda sent, statuses: update(sent, _status_counts(statuses)),
             session=session,
         )
+    summary = private.clean(summary)
     if summary.get("error"):
         click.echo()
         ui.error(summary["error"])
@@ -1321,7 +1351,7 @@ def rate_limit(
 
     export_data = {
         "command": "rate-limit",
-        "target": url,
+        "target": shown_url,
         "timestamp": now_timestamp(),
         "summary": summary,
         **options.describe(),
@@ -1329,11 +1359,7 @@ def rate_limit(
             "user_agent": RATE_LIMIT_USER_AGENT,
         },
     }
-    if html:
-        generate_html_report(export_data, html)
-    if json:
-        generate_json_report(export_data, json)
-    _print_saved(html, json)
+    _save_reports(export_data, html, json)
     if summary.get("error"):
         raise SystemExit(1)
 
@@ -1387,10 +1413,17 @@ def _print_rate_limit_result(summary: dict) -> None:
             note = summary["estimate_note"] if "estimate_note" in summary else estimate_note(summary)
             if note:
                 ui.paragraph(note, style={"dim": True})
+    elif summary.get("below_target_rate"):
+        click.echo(ui.INDENT + click.style(f"No rate limiting at {summary.get('throughput_rps')} requests per second",
+                                           fg=ui.THROUGH, bold=True))
+        ui.paragraph(f"The {rps} requests per second asked for were not reached, so this says nothing about that rate.")
     else:
         click.echo(ui.INDENT + click.style(f"No rate limiting at {rps} requests per second over {window} s",
                                            fg=ui.THROUGH, bold=True))
         ui.paragraph("A limit may still exist at a higher rate or over a longer time.")
+    slow = summary["rate_note"] if "rate_note" in summary else rate_note(summary)
+    if slow and not summary.get("all_failed"):
+        ui.paragraph(slow, style={"fg": ui.CAUTION})
     if summary.get("errors_from_request") and not summary.get("all_failed"):
         ui.paragraph(f"Requests started failing from request {summary['errors_from_request']}. The site may be "
                      "dropping connections to limit you, or it is overloaded.", style={"fg": ui.CAUTION})
@@ -1433,7 +1466,7 @@ def _print_rate_limit_result(summary: dict) -> None:
         pairs.append(("Sent", f"{sent} of {total} {summary.get('method', '')} requests, plus the first"))
     if "duration_seconds" in summary:
         pairs.append(("Duration", f"{summary['duration_seconds']:.1f} s"))
-    if "throughput_rps" in summary:
+    if summary.get("throughput_rps"):  # no rate to give for a single request
         pairs.append(("Rate", f"{summary['throughput_rps']} req/s (target {rps})"))
     if "worker_threads" in summary:
         pairs.append(("Workers", str(summary["worker_threads"])))

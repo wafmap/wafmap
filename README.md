@@ -162,7 +162,7 @@ Useful options:
 
 Run `wafmap COMMAND -h` for every option.
 
-Extra headers and cookies go only to the target's own host and port: a redirect or request anywhere else goes without them. Reports and exports list their names, never their values. The web UI has the same three fields under Request options. To see HTTPS traffic in an intercepting proxy, trust its certificate: `export REQUESTS_CA_BUNDLE=/path/to/proxy-ca.pem`. Inside Docker, `127.0.0.1` is the container itself: reach a proxy on your machine at `host.docker.internal`.
+Extra headers and cookies go only to the site you named, on its own port: its host, or the same name with or without `www.`, which wafmap tests as one site. A redirect or request anywhere else goes without them. Reports and exports list their names, never their values: a value the site sends back (a session cookie it sets again, a token a page echoes) is replaced with `(not shown)`, and a password written into the target URL is left out. The web UI has the same three fields under Request options. To see HTTPS traffic in an intercepting proxy, trust its certificate: `export REQUESTS_CA_BUNDLE=/path/to/proxy-ca.pem`. Inside Docker, `127.0.0.1` is the container itself: reach a proxy on your machine at `host.docker.internal`.
 
 ### Evasion
 

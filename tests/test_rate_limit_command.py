@@ -261,3 +261,40 @@ def test_rate_limit_stops_with_an_error_when_the_first_request_is_refused(monkey
     assert result.exit_code == 1
     assert "Error: " + message in result.output
     assert "Result" not in result.output
+
+
+def test_rate_limit_command_reports_the_rate_that_was_reached(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    summary = {"rps": 10, "window_seconds": 2, "total_requests": 20, "requests_sent": 20, "responses_received": 20,
+               "statuses": {"200": 20}, "rate_limit_detected": False, "error": None, "throughput_rps": 3.2,
+               "below_target_rate": True, "worker_threads": 1, "first_status": 200, "method": "GET"}
+    monkeypatch.setattr(cli_module, "test_rate_limiter", lambda **kwargs: dict(summary))
+
+    result = CliRunner().invoke(cli_module.cli, ["rate-limit", "example.com", "-y"])
+
+    assert result.exit_code == 0, result.output
+    output = " ".join(result.output.split())  # paragraphs wrap at the terminal's width
+    assert "No rate limiting at 3.2 requests per second" in output
+    assert "No rate limiting at 10 requests per second" not in output
+    assert "not the 10 asked for" in output and "for 1 worker to keep up" in output
+
+
+def test_rate_limit_command_hides_a_password_in_the_url(monkeypatch, tmp_path):
+    cli_module = _import_cli_module(monkeypatch)
+    seen = {}
+
+    def fake(**kwargs):
+        seen["url"] = kwargs["url"]
+        return {"error": None, "statuses": {"200": 2}, "rate_limit_detected": False, "rps": 2, "window_seconds": 1,
+                "target_url": kwargs["url"], "tested_url": kwargs["url"] + "home", "redirected": True}
+
+    monkeypatch.setattr(cli_module, "test_rate_limiter", fake)
+    out = tmp_path / "r.json"
+
+    result = CliRunner().invoke(cli_module.cli, ["rate-limit", "https://user:s3cretpw@example.com/", "-y",
+                                                 "--rps", "2", "--window", "1", "--json", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert seen["url"] == "https://user:s3cretpw@example.com/"  # sent with it
+    assert "s3cretpw" not in result.output and "s3cretpw" not in out.read_text(encoding="utf-8")
+    assert "https://example.com/home" in result.output

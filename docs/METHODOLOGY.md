@@ -107,7 +107,9 @@ Evasion asks a second question after the signature run: when the WAF blocks a pa
 
 ## Rate limits (`rate-limit`)
 
-`rate-limit` sends one first request, then requests at a fixed rate (at most 50 per second, for at most 60 seconds). If the first request is already refused, fails, or gets HTTP 405 (the address doesn't accept that method), nothing can be measured and the burst is not sent. A response counts as limited when it is a 429, a known block page, or a 403 or 503 that the first request didn't get. A 503 is also what an overloaded site sends: when 503 is the only sign and no `Retry-After` or rate-limit header came with it, the result says it may be an overload and not a limit, and a slower run tells the two apart. Rate-limit headers the site advertises are reported as information only: an advertised limit is not proof that it is enforced.
+`rate-limit` sends one first request, then requests at a fixed rate (at most 50 per second, for at most 60 seconds). If the first request is already refused, fails, or gets HTTP 405 (the address doesn't accept that method), nothing can be measured and the burst is not sent. A redirect can turn a POST into a GET, so a POST run asks the final address once more, with POST, before the burst. A response counts as limited when it is a 429, a known block page, or a 403 or 503 that the first request didn't get. A 503 is also what an overloaded site sends: when 503 is the only sign and no `Retry-After` or rate-limit header came with it, the result says it may be an overload and not a limit, and a slower run tells the two apart. Rate-limit headers the site advertises are reported as information only: an advertised limit is not proof that it is enforced.
+
+The rate in the result is the rate requests really left at, timed as each one is sent. When responses come back too slowly for the workers to keep to the schedule, the burst falls behind: the result then names the lower rate that was reached and makes no claim about the rate asked for.
 
 ## Which CVE test content wafmap publishes
 

@@ -10,6 +10,7 @@ from click.testing import CliRunner
 from wafmap import signature_tests as sigtest
 from wafmap.discovery import describe_request_error
 from wafmap.gui import create_app, page_html, run_discover
+from wafmap import scope
 from wafmap.request_options import RequestOptionError, build, parse_proxy, proxy_address
 
 
@@ -252,3 +253,75 @@ def test_web_ui_discover_sends_them_and_returns_only_names(site):
     assert seen[0]["headers"]["X-Api-Key"] == "secret-key"
     assert data["extra_headers"] == ["X-Api-Key"] and data["cookies"] == ["session"]
     assert "secret" not in json.dumps(data, default=str)
+
+
+# ---- the same site under another name, values a header can't carry, and what is never shown -------
+
+def _carried(target, *urls):
+    """For each URL, the extra header and cookies a request to it carries when the run named `target`."""
+    session, seen = requests.Session(), {}
+    session.send = lambda request, **kwargs: seen.__setitem__(
+        request.url, (request.headers.get("X-Api-Key"), request.headers.get("Cookie")))
+    build(["X-Api-Key: k1"], "session=s1").apply(session, target)
+    for url in urls:
+        session.send(requests.Request("GET", url).prepare())
+    return seen
+
+
+def test_the_www_twin_is_the_same_site_so_it_gets_them():
+    # wafmap tests example.com and www.example.com as one site (scope.same_site): a run that is
+    # redirected to the twin must not go on unauthenticated while listing the headers as sent.
+    seen = _carried("https://example.com/", "https://www.example.com/a", "https://example.com/b")
+    assert set(seen.values()) == {("k1", "session=s1")}
+    assert _carried("http://www.example.com/", "https://example.com/")["https://example.com/"] == ("k1", "session=s1")
+
+
+@pytest.mark.parametrize("elsewhere", [
+    "https://www.example.com:8443/",   # another port
+    "http://www.example.com/",         # https down to http
+    "https://shop.example.com/",       # another host of the same organisation
+    "https://example.com.evil.test/",
+])
+def test_the_twin_rule_keeps_the_port_and_scheme_rules(elsewhere):
+    assert _carried("https://example.com/", elsewhere)[elsewhere] == (None, None)
+
+
+def test_an_internationalised_host_matches_the_name_the_client_sends():
+    seen = _carried("https://bücher.example/", "https://bücher.example/a")
+    assert seen == {"https://xn--bcher-kva.example/a": ("k1", "session=s1")}
+    assert scope.host("https://bücher.example/") == "xn--bcher-kva.example"
+    assert scope.elsewhere("https://bücher.example/", "https://xn--bcher-kva.example/") is None
+    assert scope.elsewhere("https://bücher.example/", "https://www.xn--bcher-kva.example/") is None
+    assert scope.elsewhere("https://bücher.example/", "https://bucher.example/") == "bucher.example"
+
+
+@pytest.mark.parametrize("headers, cookie", [(["X-Note: snow☃man"], None), (None, "note=☃")])
+def test_a_value_http_headers_cannot_carry_is_refused_with_a_reason(headers, cookie):
+    with pytest.raises(RequestOptionError, match="can't carry"):
+        build(headers, cookie)
+    assert build(["X-Note: café"], "note=café").headers == {"X-Note": "café"}  # Latin-1 is sendable
+
+
+def test_private_values_are_taken_out_of_a_result():
+    options = build(["Authorization: Bearer tok_abcdefgh123", "Accept: text/html"], "session=abc; id=LONGSECRET99")
+    private = options.private("http://user:s3cretpw@host.test/x")
+    result = private.clean({
+        "target": "http://user:s3cretpw@host.test/x",
+        "headers": requests.structures.CaseInsensitiveDict({
+            "Set-Cookie": "session=abc; Path=/; HttpOnly, other=abc; Path=/", "Content-Type": "text/html"}),
+        "body_text": "token tok_abcdefgh123, id LONGSECRET99, password s3cretpw, abc",
+        "rows": [("a", ["Bearer tok_abcdefgh123"])], "count": 3,
+    })
+
+    assert result["target"] == "http://host.test/x"
+    # The cookie's own Set-Cookie loses its value whatever its length; another cookie keeps its own.
+    assert result["headers"]["set-cookie"] == "session=(not shown); Path=/; HttpOnly, other=abc; Path=/"
+    assert result["headers"]["Content-Type"] == "text/html"  # an ordinary header's value is not a secret
+    assert result["body_text"] == "token (not shown), id (not shown), password (not shown), abc"
+    assert result["rows"] == [("a", ["(not shown)"])] and result["count"] == 3
+
+
+def test_a_run_with_nothing_private_is_left_as_it_is():
+    data = {"target": "https://example.com/", "headers": {"Set-Cookie": "a=b"}}
+    assert build().private("https://example.com/").clean(data) is data
+    assert build().private("https://user@example.com/").clean("https://user@example.com/") == "https://user@example.com/"

@@ -13,8 +13,14 @@ from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, 
 from urllib.parse import urlparse
 
 import requests
+import urllib3
 
 from wafmap import plugin_schema, scope
+
+# What sending a request can raise: requests' own errors, and the ValueErrors the URL parser and the
+# HTTP client raise for an address they can't read. A redirect's Location is the site's own text, so
+# the site decides whether these happen.
+REQUEST_ERRORS = (requests.RequestException, urllib3.exceptions.HTTPError, ValueError)
 
 MAX_BODY_BYTES = 64 * 1024
 
@@ -474,7 +480,17 @@ def fetch(
 
 
 def _host(url: str) -> str:
-    return (urlparse(url).hostname or "").lower().rstrip(".")
+    return scope.host(url).rstrip(".")
+
+
+def sendable(url: str) -> bool:
+    """Can the HTTP client send to this URL's host? Not when the URL can't be parsed, or a label of
+    the host name is empty or longer than 63 characters."""
+    try:
+        host = urlparse(url).hostname or ""
+    except ValueError:
+        return False
+    return bool(host) and all(0 < len(label) <= 63 for label in host.rstrip(".").split("."))
 
 
 def _lower_headers(headers: Mapping[str, str]) -> Dict[str, Tuple[str, str]]:
@@ -655,7 +671,7 @@ def assess_waf(
     try:
         with scope.redirects_within(session, allowed):  # the attack strings never follow a redirect elsewhere
             test = fetch(baseline.url, session=session, timeout=timeout, params=PROBE_PARAMS)
-    except requests.RequestException as exc:
+    except REQUEST_ERRORS as exc:
         verdict = _verdict(INCONCLUSIVE, f"test request failed ({type(exc).__name__}); "
                            "a WAF may have dropped it, but that is not confirmed")
         verdict["probe_sent"] = True
@@ -772,17 +788,26 @@ _DNS_FAILURE_TEXT = ("NameResolutionError", "Failed to resolve", "Name or servic
 
 def describe_request_error(exc: BaseException, url: str = "", timeout: Optional[float] = None) -> str:
     """One plain sentence saying why a request failed, instead of the raw exception."""
-    parsed = urlparse(url)
-    host = parsed.hostname or url or "the target"
+    try:
+        parsed = urlparse(url)
+        host = parsed.hostname or url or "the target"
+    except ValueError:  # an address urlparse refuses, such as http://[::1
+        parsed, host = None, url
     try:
         port = parsed.port or (80 if parsed.scheme == "http" else 443)
-    except ValueError:
+    except (AttributeError, ValueError):
         port = None
     within = f" within {timeout:g} s" if timeout else ""
     text = str(exc)
     if isinstance(exc, (requests.exceptions.InvalidURL, requests.exceptions.MissingSchema,
                         requests.exceptions.InvalidSchema)):
         return f"{url or 'The target'} is not a valid URL or hostname."
+    if not isinstance(exc, requests.RequestException) and isinstance(exc, (ValueError, urllib3.exceptions.HTTPError)):
+        # Raised by the URL parser or the HTTP client itself: the address named, or one the site
+        # redirected to, can't be read.
+        if not sendable(url):
+            return f"{url or 'The target'} is not a valid URL or hostname."
+        return f"{host} answered with a redirect wafmap can't follow: the address it gives isn't valid."
     if isinstance(exc, requests.exceptions.SSLError):
         return (f"The TLS handshake with {host} failed (certificate or protocol problem). "
                 f"Try http://{host} if the site does not serve HTTPS.")
@@ -820,12 +845,12 @@ def run_discovery(
     http, error, error_detail = None, None, None
     try:
         http = fetch(url, session=session, timeout=timeout)
-    except requests.RequestException as exc:
+    except REQUEST_ERRORS as exc:
         error = describe_request_error(exc, url, timeout)
         error_detail = str(exc)
 
     urls = [url] + ((http.redirects + [http.url]) if http else [])
-    dns = resolve(urlparse(u).hostname for u in urls)
+    dns = resolve(scope.host(u) or None for u in urls)
     evidence = detect_waf_with_evidence(
         http.header_chain if http else [],
         http.cookies if http else (),

@@ -1465,3 +1465,76 @@ def test_probe_answered_with_an_application_error_is_not_blocked(monkeypatch):
     _use_plugins(monkeypatch, _BLOCK_PLUGINS)
 
     assert assess_waf(_page(200), session=_ProbeSession(_probe_response(500)), probe=True)["state"] == "not_blocked"
+
+
+# ---- addresses the HTTP client can't read ---------------------------------------------------------
+
+@pytest.mark.parametrize("raised", [
+    ValueError("Invalid IPv6 URL"),                                   # a redirect to http://[::1
+    __import__("urllib3").exceptions.LocationParseError("a..b.invalid"),  # a redirect to http://a..b.invalid/
+    UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),     # a Location that isn't UTF-8
+])
+def test_a_redirect_to_an_address_that_cannot_be_read_is_an_error_not_a_crash(monkeypatch, raised):
+    def fetch(*args, **kwargs):
+        raise raised
+
+    monkeypatch.setattr(discovery, "fetch", fetch)
+    monkeypatch.setattr(discovery, "resolve", lambda hosts: DnsResult())
+
+    found = run_discovery("https://example.com/")
+
+    assert found.http is None
+    assert found.error == "example.com answered with a redirect wafmap can't follow: the address it gives isn't valid."
+
+
+@pytest.mark.parametrize("url", ["http://[::1", "http://a..b.invalid/", "http://" + "a" * 70 + ".invalid/"])
+def test_an_address_that_cannot_be_sent_to_is_named_as_invalid(monkeypatch, url):
+    monkeypatch.setattr(discovery, "fetch", lambda *a, **k: (_ for _ in ()).throw(ValueError("bad address")))
+    looked_up = []
+    monkeypatch.setattr(discovery, "resolve", lambda hosts: looked_up.extend(h for h in hosts if h) or DnsResult())
+
+    found = run_discovery(url)
+
+    assert found.error == f"{url} is not a valid URL or hostname."
+    assert discovery.describe_request_error(ValueError("x"), url) == found.error
+    assert "[::1" not in looked_up  # and nothing was looked up for an address with no host
+
+
+def test_a_test_request_redirected_to_an_unreadable_address_is_inconclusive(monkeypatch):
+    def fetch(*args, **kwargs):
+        raise ValueError("Invalid IPv6 URL")
+
+    monkeypatch.setattr(discovery, "fetch", fetch)
+    baseline = FetchResult(url="https://example.com/", status_code=200, headers={})
+
+    verdict = assess_waf(baseline, session=requests.Session(), probe=True)
+
+    assert verdict["state"] == "inconclusive" and verdict["probe_sent"] is True
+
+
+def test_html_report_gives_the_reason_when_the_normal_request_was_refused():
+    from wafmap.report import render_html_report
+
+    base = {"command": "discover", "target": "https://example.com", "detected": []}
+    reason = "normal request was refused with HTTP 403 by a product wafmap can't identify"
+    refused = render_html_report({**base, "waf_test": {"state": "inconclusive", "detail": reason, "probe_sent": False,
+                                                      "response_of": "normal"}})
+    # --probe was given and deliberately not sent: the report says why, and doesn't suggest --probe.
+    assert "Normal request was refused with HTTP 403" in refused
+    assert "run discover with the test request" not in refused
+    passive = render_html_report({**base, "waf_test": {"state": "not_run", "detail": "not tested"}})
+    assert "run discover with the test request" in passive and "Not tested." not in passive
+
+
+def test_html_report_names_the_rate_that_was_reached():
+    from wafmap.report import render_html_report
+
+    summary = {"rps": 10, "window_seconds": 2, "total_requests": 20, "requests_sent": 20, "responses_received": 20,
+               "statuses": {"200": 20}, "rate_limit_detected": False, "throughput_rps": 3.2, "below_target_rate": True,
+               "worker_threads": 1, "first_status": 200, "method": "GET", "duration_seconds": 6.3}
+    summary["rate_note"] = __import__("wafmap.rate_limiter", fromlist=["rate_note"]).rate_note(summary)
+    page = render_html_report({"command": "rate-limit", "target": "https://example.com", "summary": summary})
+
+    assert "No rate limiting at 3.2 requests per second." in page
+    assert "No rate limiting at 10 requests per second" not in page
+    assert "not the 10 asked for" in page

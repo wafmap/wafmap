@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import hmac
 import ipaddress
@@ -28,6 +29,7 @@ from .discovery import (
     dns_summary,
     group_vendors,
     run_discovery,
+    sendable as sendable_url,
     split_by_confidence,
 )
 from .rate_limiter import MAX_RPS, MAX_RUNTIME_SECONDS, RATE_LIMIT_USER_AGENT, test_rate_limiter
@@ -681,6 +683,8 @@ HTML_PAGE = r"""<!doctype html>
 
     // Request options: one set for every check on the site. Names only are shown back, never values.
     qs("#options").addEventListener("close", () => { if (view === "start") qs("#site-url").focus(); });
+    // A run's body with the request options as they are now; the rate-limit test sets its own User-Agent.
+    const withOptions = (body, userAgent) => ({ ...body, ...(userAgent ? { user_agent: qs("#req-ua").value.trim() } : {}), ...reqOpts() });
     const reqOpts = () => ({
       timeout: num("#req-timeout", 5), headers: qs("#req-headers").value,
       cookie: qs("#req-cookie").value.trim(), proxy: qs("#req-proxy").value.trim(),
@@ -719,7 +723,8 @@ HTML_PAGE = r"""<!doctype html>
       if (setup) { part(setup.dataset.setup, "setup"); return go(setup.dataset.setup); }
       const again = t.closest("[data-again]");
       if (again) {
-        if (again.dataset.again === "discover") return runDiscover((lastResult.discover?.waf_test || {}).state !== "not_run" && !!lastResult.discover);
+        // Repeat what was run: the test request goes again only if the last run really sent it.
+        if (again.dataset.again === "discover") return runDiscover((lastResult.discover?.waf_test || {}).probe_sent === true);
         return lastAsk[again.dataset.again] && askConfirm(lastAsk[again.dataset.again]);
       }
       const button = t.closest("[data-save]");
@@ -946,7 +951,7 @@ HTML_PAGE = r"""<!doctype html>
         '<div class="cols"><div style="flex-grow:2"><h2>Evidence</h2>' +
         (rows ? '<div class="table-wrap"><table><thead><tr><th>Vendor</th><th>Seen in</th><th>Signal</th><th>Value</th></tr></thead><tbody>' + rows + "</tbody></table></div>"
               : '<p class="none">No header, cookie, DNS or IP signal matched a known vendor.</p>') +
-        '<h2 style="margin-top:24px">The request</h2><dl class="facts mono">' + facts + "</dl>" + testResponse(waf.response) + "</div>" +
+        '<h2 style="margin-top:24px">The request</h2><dl class="facts mono">' + facts + "</dl>" + testResponse(waf.response, waf.response_of) + "</div>" +
         '<div class="aside" style="flex:0 1 300px"><h2 style="margin:0">Next, test what it lets through</h2>' +
         "<p>Both tests send traffic the site's owner can see, and ask for your authorisation first.</p>" +
         '<button type="button" class="run" data-go="test">Set up signature test</button>' +
@@ -954,10 +959,11 @@ HTML_PAGE = r"""<!doctype html>
     }
 
     // The test request's response, so a block page wafmap doesn't know can still be read.
-    function testResponse(test) {
+    function testResponse(test, of) {
+      // `of` is "normal" when the response kept is the refused normal request's: no test request went.
       if (!test) return "";
       const headers = Object.entries(test.headers || {}).map(([k, v]) => "<dt>" + esc(k) + "</dt><dd>" + esc(v) + "</dd>").join("");
-      return '<details class="more" style="margin-top:20px"><summary>Test request response (HTTP ' + esc(test.status_code) + ")</summary>" +
+      return '<details class="more" style="margin-top:20px"><summary>' + (of === "normal" ? "Normal request response" : "Test request response") + ' (HTTP ' + esc(test.status_code) + ")</summary>" +
         '<dl class="facts mono">' + headers + "</dl>" +
         '<p class="sub" style="margin:14px 0 4px">Page text (' + esc(test.body_chars) + " characters of body). Block pages often name the product or carry a support or incident ID.</p>" +
         '<pre class="mono" style="white-space:pre-wrap;margin:0;font-size:.85rem">' + esc(test.body_text || "(no text)") + "</pre></details>";
@@ -1210,15 +1216,16 @@ HTML_PAGE = r"""<!doctype html>
       setStatus("#test-status", "");
       const evOn = qs("#test-evasion").checked;
       const places = testPlaces().length ? testPlaces() : ["query"];
+      // The check's own settings. Request options and the User-Agent are read when the run starts
+      // (withOptions), so Run again uses what the Request options dialog holds then.
       const body = {
-        url: site, user_agent: qs("#req-ua").value.trim(), delay: num("#test-delay", 0),
+        url: site, delay: num("#test-delay", 0),
         only: picked ? pickedCats().join(",") : "", sort_by: "status", placements: places,
         ...(evOn ? {
           evasion: true, evasion_controls: qs("#test-evasion-controls").value,
           max_evasion_requests: num("#test-evasion-max", 500),
           techniques: qsa("#test-techniques input:checked").map((i) => i.value).join(","),
         } : {}),
-        ...reqOpts(),
       };
       const count = testRequests();
       const where = places.length > 1 ? "attack requests: each payload in " + places.map((p) => placeName(p).toLowerCase()).join(", ") + "."
@@ -1231,7 +1238,7 @@ HTML_PAGE = r"""<!doctype html>
                 ...(evOn ? [["≤ " + body.max_evasion_requests, "more requests for Evasion, only for payloads the WAF blocked."]] : [])],
         note: "You can stop the run at any time. The site's owner may see these requests in their logs.",
         button: count ? "Send " + plural(count, places.length > 1 ? "request" : "payload") : "Send the payloads",
-        run: () => runJob("test", "signature test", body, TEST_JOB, renderTest),
+        run: () => runJob("test", "signature test", withOptions(body, true), TEST_JOB, renderTest),
       });
     });
 
@@ -1273,6 +1280,8 @@ HTML_PAGE = r"""<!doctype html>
         const kinds = limitedBy.length === 1 ? ", all " + limitedBy[0][0] : ": " + limitedBy.map(([k, n]) => n + " x " + k).join(", ");
         sub = '<p class="sub">' + (from && !s.estimated_limit ? "About " + esc(from) + " requests got through first, counting the first one. " : "") +
           esc(s.rate_limited_requests || 0) + " of " + plural(s.responses_received || 0, "response") + (s.rate_limited_requests === 1 ? " was" : " were") + " limited" + esc(kinds) + ".</p>";
+      } else if (s.below_target_rate) {
+        headline = '<span class="k-through">No rate limiting at ' + esc(s.throughput_rps) + ' requests per second.</span><span class="rest">The ' + esc(s.rps) + " requests per second asked for were not reached, so this says nothing about that rate.</span>";
       } else if (s.stopped_by_user) {
         headline = '<span class="k-through">No rate limiting at ' + esc(s.rps) + " requests per second in the " + Number(s.duration_seconds || 0).toFixed(1) + ' s before you stopped.</span><span class="rest">The full run might have shown more.</span>';
       } else {
@@ -1299,7 +1308,7 @@ HTML_PAGE = r"""<!doctype html>
         ["First request", "HTTP " + s.first_status],
         ["Sent", (s.requests_sent ?? total) + " of " + total + " " + (s.method || "") + " requests, plus the first"],
         ["Responses", s.responses_received],
-        ["Rate", s.throughput_rps + " req/s (target " + s.rps + ")"],
+        ...(s.throughput_rps ? [["Rate", s.throughput_rps + " req/s (target " + s.rps + ")"]] : []),
         ["Duration", Number(s.duration_seconds || 0).toFixed(1) + " s"],
         ["Workers", s.worker_threads],
         ["User-Agent", s.user_agent],
@@ -1307,6 +1316,7 @@ HTML_PAGE = r"""<!doctype html>
       ].map(([k, v]) => "<dt>" + k + "</dt><dd>" + esc(v) + "</dd>").join("");
       const notes = [
         s.rate_limit_detected && s.limited_note ? s.limited_note : "",
+        s.rate_note && !s.all_failed ? s.rate_note : "",
         s.errors_from_request && !s.all_failed ? "Requests started failing from request " + s.errors_from_request + ". The site may be dropping connections to limit you, or it is overloaded." : "",
         s.stopped_by_user ? "Stopped by you: " + s.requests_sent + " of " + total + " requests were sent." : "",
         s.stopped_after_rate_limiting ? "Stopped early: " + s.stop_after_consecutive_limited + " limited responses in a row, so " + s.requests_sent + " of " + total + " planned requests were sent." : "",
@@ -1339,13 +1349,13 @@ HTML_PAGE = r"""<!doctype html>
       if (rps < 1 || rps > 50) return fail("#rate-rps", "Set requests a second between 1 and 50.");
       setStatus("#rate-status", "");
       const c = qs("#rate-concurrency").value.trim();
-      const body = { url: site, method: qs("#rate-method").value, rps, window: windowSecs, concurrency: c ? Number(c) : null, ...reqOpts() };
+      const body = { url: site, method: qs("#rate-method").value, rps, window: windowSecs, concurrency: c ? Number(c) : null };
       askConfirm(lastAsk.rate = {
         lines: [["1", "first request. If it is refused, nothing else is sent."],
                 [rps * windowSecs, body.method + " requests: " + rps + " a second for " + windowSecs + " s. That is real load on the site."]],
         note: "Every request identifies itself as wafmap, and you can stop the run at any time. It stops by itself once five answers in a row are limited.",
         button: "Send " + plural(rps * windowSecs, "request"),
-        run: () => runJob("rate", "rate-limit test", body, RATE_JOB, renderRate),
+        run: () => runJob("rate", "rate-limit test", withOptions(body, false), RATE_JOB, renderRate),
       });
     });
 
@@ -1414,17 +1424,27 @@ def _sort_test_rows(rows: List[Dict[str, Any]], sort_column: str) -> List[Dict[s
     return sorted(rows, key=lambda row: (_http_code_sort_key(row["http_code"]), row["id"]))
 
 
+def _number(payload: Dict[str, Any], name: str, default: Optional[int]) -> Optional[int]:
+    """A whole-number field check_request() has already checked; unset ("", null, "null") is the default."""
+    value = payload.get(name)
+    return default if value in (None, "", "null") else int(value)
+
+
 def run_discover(payload: Dict[str, Any]) -> Dict[str, Any]:
     url = normalize_url(str(payload.get("url", "")).strip())
-    timeout = int(payload.get("timeout") or DEFAULT_TIMEOUT)
+    timeout = _number(payload, "timeout", DEFAULT_TIMEOUT)
     user_agent = resolve_user_agent(payload.get("user_agent"))
 
     session = requests.Session()
     session.headers.update({"User-Agent": user_agent})
     options = request_options("discover", payload)
     options.apply(session, url)
+    private = options.private(url)
     probe = str(payload.get("probe", "")).lower() in {"1", "true", "yes", "on"}
-    found = run_discovery(url, session=session, timeout=timeout, probe=probe)
+    # What the page shows and reports save: without the cookie and credential values that were
+    # given, which the site's responses can carry back, and without a password in the URL.
+    found = private.clean(run_discovery(url, session=session, timeout=timeout, probe=probe))
+    url = private.clean(url)
     if found.error and not found.evidence:
         raise UnreachableTarget(found.error)
     confirmed, possible = split_by_confidence(found.evidence)
@@ -1578,6 +1598,12 @@ def check_request(command: str, payload: Dict[str, Any]) -> int:
     """Raise BadInput (or UnknownCategory) if the request can't run. Returns how many requests it plans."""
     if not str(payload.get("url", "")).strip():
         raise BadInput("url is required")
+    url = normalize_url(str(payload.get("url", "")).strip())
+    if not sendable_url(url):
+        raise BadInput(f"{url} is not a valid URL or host name.")
+    agent = payload.get("user_agent")
+    if agent is not None and not isinstance(agent, str):
+        raise BadInput("The User-Agent must be text.")
     request_options(command, payload)
     if command == "test" and payload.get("confirmed") is not True:
         raise BadInput("Confirm that you are authorised to send attack payloads to this site. Nothing was sent.")
@@ -1607,6 +1633,8 @@ def check_request(command: str, payload: Dict[str, Any]) -> int:
         # The signature phase's count: the evasion phase reports its own total when it starts.
         return sigtest.count_requests(selected, placements)
     if command == "rate-limit":
+        if str(payload.get("method", "GET")).upper() not in {"GET", "POST"}:
+            raise BadInput("The method must be GET or POST.")
         window = _int_field(payload, "window", 5, 1, MAX_RUNTIME_SECONDS,
                             f"The time window must be between 1 and {MAX_RUNTIME_SECONDS} seconds.")
         rps = _int_field(payload, "rps", 10, 1, MAX_RPS, f"Requests per second must be between 1 and {MAX_RPS}.")
@@ -1624,7 +1652,7 @@ def _plugin_index_sequence():
 def run_signature_test(payload: Dict[str, Any], on_progress=None, should_stop=None, on_wait=None,
                        on_planned=None, on_phase=None) -> Dict[str, Any]:
     url = normalize_url(str(payload.get("url", "")).strip())
-    timeout = int(payload.get("timeout") or DEFAULT_TIMEOUT)
+    timeout = _number(payload, "timeout", DEFAULT_TIMEOUT)
     user_agent = resolve_user_agent(payload.get("user_agent"))
     sort_by = str(payload.get("sort_by", "category")).lower()
     if sort_by not in {"category", "id", "status", "code"}:
@@ -1673,7 +1701,7 @@ def run_signature_test(payload: Dict[str, Any], on_progress=None, should_stop=No
         # Only when Evasion was ticked: without it the result is exactly what it was before 1.4.0.
         result["evasion"] = evasion.export(ev, settings)
         result["evasion_view"] = evasion_view(result["evasion"])
-    return result
+    return options.private(url).clean(result)
 
 
 def evasion_view(ev: Dict[str, Any]) -> Dict[str, Any]:
@@ -1696,21 +1724,21 @@ def run_rate_limit(payload: Dict[str, Any], on_progress=None, should_stop=None) 
     summary = test_rate_limiter(
         url=url,
         method=method,
-        rps=int(payload.get("rps") or 10),
-        window=int(payload.get("window") or 5),
-        timeout=int(payload.get("timeout") or DEFAULT_TIMEOUT),
-        concurrency=int(concurrency) if concurrency not in (None, "", "null") else None,
+        rps=_number(payload, "rps", 10),
+        window=_number(payload, "window", 5),
+        timeout=_number(payload, "timeout", DEFAULT_TIMEOUT),
+        concurrency=_number(payload, "concurrency", None),
         on_progress=on_progress,
         should_stop=should_stop,
         session=session,
     )
-    return {
+    return options.private(url).clean({
         "command": "rate-limit",
         "target": url,
         "summary": summary,
         "timestamp": now_timestamp(),
         **options.describe(),
-    }
+    })
 
 
 def with_fingerprint(result: Dict[str, Any]) -> Dict[str, Any]:
@@ -1823,6 +1851,19 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
             body["detail"] = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
         return body
 
+    def json_object() -> Dict[str, Any]:
+        """The request's JSON body. Anything but an object (a list, a number, text) is refused."""
+        payload = request.get_json(silent=True)
+        if payload is None:
+            return {}
+        if not isinstance(payload, dict):
+            raise BadInput("Send the request as a JSON object.")
+        return payload
+
+    @app.errorhandler(BadInput)
+    def bad_input(exc: BadInput):
+        return jsonify({"error": str(exc)}), 400
+
     def execute(command: str, payload: Dict[str, Any], job: Optional[Job] = None) -> Tuple[Dict[str, Any], int]:
         kwargs: Dict[str, Any] = {}
         if job is not None:
@@ -1879,13 +1920,15 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
         if origin and urlsplit(origin).netloc != request.host:
             return jsonify({"error": "Requests from other sites are refused."}), 403
         if token and request.path != "/favicon.ico":  # Browsers fetch the icon before the cookie is set.
+            # Compared as bytes: compare_digest refuses text with non-ASCII characters, and what is
+            # compared here is whatever the request carries.
             given = request.args.get("token", "")
-            if given and hmac.compare_digest(given, token):
+            if given and hmac.compare_digest(given.encode("utf-8"), token.encode("utf-8")):
                 # Swap the token in the address for a cookie, so it leaves the address bar and history.
                 response = redirect(request.path)
                 response.set_cookie(token_cookie, token, httponly=True, samesite=cookie_samesite, path="/")
                 return response
-            if not hmac.compare_digest(request.cookies.get(token_cookie, ""), token):
+            if not hmac.compare_digest(request.cookies.get(token_cookie, "").encode("utf-8"), token.encode("utf-8")):
                 message = "Open the address wafmap printed when it started: it includes the access token."
                 if request.method == "GET" and not request.path.startswith("/api/"):
                     # A bookmark or an old address: say what to do instead of showing raw JSON.
@@ -1943,7 +1986,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
 
     @app.post("/api/discover")
     def discover_api() -> Response:
-        payload = request.get_json(silent=True) or {}
+        payload = json_object()
         try:
             check_request("discover", payload)
             return jsonify(with_fingerprint(run_discover(payload)))
@@ -1956,7 +1999,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
 
     def run_now(command: str) -> Response:
         """Run and answer when it ends. The page uses /api/jobs instead, which can be stopped."""
-        payload = request.get_json(silent=True) or {}
+        payload = json_object()
         try:
             check_request(command, payload)
         except (BadInput, UnknownCategory) as exc:
@@ -1980,7 +2023,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
 
     @app.post("/api/jobs")
     def start_job() -> Response:
-        payload = request.get_json(silent=True) or {}
+        payload = json_object()
         command = payload.get("command")
         if command not in ("test", "rate-limit"):
             return jsonify({"error": "command must be test or rate-limit"}), 400
@@ -2036,7 +2079,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
 
     @app.post("/api/report")
     def report_api() -> Response:
-        payload = request.get_json(silent=True) or {}
+        payload = json_object()
         fmt, data = payload.get("format"), payload.get("data")
         if fmt not in ("html", "json") or not isinstance(data, dict):
             return jsonify({"error": "Send format (html or json) and the result to save as data."}), 400
@@ -2049,6 +2092,13 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
         return Response(body, mimetype=mimetype, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     return app
+
+
+def _port(text: str) -> int:
+    """--port: a number a server can listen on (0 lets the system pick one)."""
+    if not re.fullmatch(r"[0-9]{1,5}", text) or int(text) > 65535:
+        raise argparse.ArgumentTypeError("the port must be a number from 0 to 65535")
+    return int(text)
 
 
 DEFAULT_PORT = 8000
@@ -2130,13 +2180,12 @@ def _exit_when_stdin_closes() -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> None:
-    import argparse
     import sys
     import webbrowser
 
     parser = argparse.ArgumentParser(description="Run the wafmap web interface.")
     parser.add_argument("--host", default=None, help="Bind host (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=None,
+    parser.add_argument("--port", type=_port, default=None,
                         help=f"Bind port. Default: {DEFAULT_PORT}, or the next free port up to {LAST_PORT}.")
     parser.add_argument("--no-browser", action="store_true", help="Don't open the web UI in a browser.")
     parser.add_argument("--allow-remote", action="store_true",

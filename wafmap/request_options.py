@@ -3,12 +3,23 @@
 
 Header and cookie values often carry secrets (session cookies, bearer tokens), so only their names
 and the proxy's address (without any user name or password) are ever shown or saved. They are only
-sent to the target's own host and port: a redirect or request anywhere else goes without them."""
+sent to the site that was named, on its own port: its host, or the same name with or without "www."
+(the one other host wafmap tests as the same site, see scope.py). A redirect or request anywhere
+else goes without them.
+
+A site can send a secret back: a sliding session re-sets its cookie on every response, a debug page
+echoes the request. Private (below) takes those values, and a password written into the target URL,
+out of a result before it is printed or saved."""
+import dataclasses
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List, Optional, Union
-from urllib.parse import urlsplit
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Union
+from urllib.parse import urlsplit, urlunsplit
+
+from requests.utils import requote_uri
+
+from . import scope
 
 MAX_HEADERS = 30
 MAX_NAME = 100
@@ -19,6 +30,12 @@ _CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")             # anything but ta
 # Set by the HTTP client from the request itself; overriding them breaks or smuggles requests.
 _REFUSED = {"connection", "content-length", "keep-alive", "proxy-connection", "te", "trailer",
             "transfer-encoding", "upgrade"}
+# Extra headers whose value is taken to be a credential, by name.
+_CREDENTIAL_HEADER = re.compile(r"auth|token|key|secret|session|password|credential", re.IGNORECASE)
+# A value shorter than this is only hidden where it is certain to be the secret (its own Set-Cookie):
+# hiding "1" or "en" everywhere would shred a page's text.
+PRIVATE_MIN_CHARS = 8
+NOT_SHOWN = "(not shown)"
 
 
 class RequestOptionError(ValueError):
@@ -56,16 +73,113 @@ class RequestOptions:
             shown["proxy"] = proxy_address(self.proxy)
         return shown
 
+    def private(self, url: str = "") -> "Private":
+        """The values of this run that must not be shown or saved, for the target URL."""
+        return Private(self, url)
+
+
+class Private:
+    """
+    What a run must not print or save: the cookie values given, the values of extra headers that
+    carry a credential (by name: Authorization, X-Api-Key, ...), and a user name and password
+    written into the target URL (http://user:password@host/).
+
+    clean() returns a copy of a result (text, dict, list, dataclass) without them. A value of
+    PRIVATE_MIN_CHARS or more is replaced wherever it appears; a shorter cookie value only in a
+    Set-Cookie header that sets that cookie. The URL's "user:password@" is removed, as for a proxy.
+    """
+
+    def __init__(self, options: "RequestOptions", url: str = ""):
+        values = list(options.cookies.values())
+        for name, value in options.headers.items():
+            if _CREDENTIAL_HEADER.search(name):
+                values += [value, value.rpartition(" ")[2]]  # "Bearer TOKEN": the token alone too
+        self._userinfo: List[str] = []
+        try:
+            parts = urlsplit(url or "")
+            password = parts.password
+        except ValueError:
+            parts, password = None, None
+        if password:
+            raw = parts.netloc.rpartition("@")[0]
+            # As typed, and as the HTTP client rewrites it (it re-quotes the URL it reports back).
+            self._userinfo = sorted({raw + "@", requote_uri(raw) + "@"}, key=len, reverse=True)
+            values.append(password)
+        self._values = sorted({v for v in values if len(v) >= PRIVATE_MIN_CHARS}, key=len, reverse=True)
+        self._set_cookie = [re.compile(rf"(^|[\s,;])({re.escape(name)})=[^;,\s]*") for name in options.cookies]
+
+    def __bool__(self) -> bool:
+        return bool(self._values or self._set_cookie or self._userinfo)
+
+    def clean(self, data: Any) -> Any:
+        return self._clean(data) if self else data
+
+    def _text(self, text: str) -> str:
+        for userinfo in self._userinfo:
+            text = text.replace(userinfo, "")
+        for value in self._values:
+            text = text.replace(value, NOT_SHOWN)
+        return text
+
+    def _cookie_header(self, value: Any) -> Any:
+        if isinstance(value, str):
+            for pattern in self._set_cookie:
+                value = pattern.sub(rf"\1\2={NOT_SHOWN}", value)
+            return self._text(value)
+        return self._clean(value)
+
+    def _clean(self, data: Any) -> Any:
+        if isinstance(data, str):
+            return self._text(data)
+        if isinstance(data, Mapping):
+            cleaned = {key: (self._cookie_header(value) if isinstance(key, str) and key.lower() == "set-cookie"
+                             else self._clean(value)) for key, value in data.items()}
+            try:
+                return type(data)(cleaned)  # keeps a case-insensitive header mapping what it is
+            except Exception:
+                return cleaned
+        if isinstance(data, tuple) and hasattr(data, "_fields"):
+            return type(data)(*(self._clean(item) for item in data))
+        if isinstance(data, (list, tuple, set, frozenset)):
+            return type(data)(self._clean(item) for item in data)
+        if dataclasses.is_dataclass(data) and not isinstance(data, type):
+            return dataclasses.replace(data, **{f.name: self._clean(getattr(data, f.name))
+                                                for f in dataclasses.fields(data)})
+        return data
+
+
+def _on_host(url: str, hostname: str) -> str:
+    """The URL's scheme and port, on another host name."""
+    parts = urlsplit(url)
+    netloc = f"[{hostname}]" if ":" in hostname else hostname
+    if parts.port:
+        netloc += f":{parts.port}"
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, ""))
+
 
 def _only_to_target(session, target: str, headers: Dict[str, str], cookies: Dict[str, str]) -> None:
-    """Add the headers and cookies to each request the session sends to the target's host and port (or
-    from http to https on the same host), and remove them from any other: checked on every send, so a
-    redirect, or a later request to a final URL on another host, never carries them."""
+    """Add the headers and cookies to each request the session sends to the site that was named, on
+    the target's port (or from http to https), and remove them from any other: checked on every send,
+    so a redirect, or a later request to a final URL on another host, never carries them. The site is
+    the target's host or the same name with or without "www." (scope.same_site), the one other host
+    wafmap sends test traffic to; an internationalised name matches its ASCII form."""
     send = session.send
     names = list(headers)
+    named = scope.host(target)
+
+    def elsewhere(url: str) -> bool:
+        try:
+            there = urlsplit(url).hostname or ""
+            if not scope.same_site(named, scope.host(url)):
+                return True
+            # requests' own rule for Authorization (scheme and port), asked as if the target were
+            # written with the host name this request uses.
+            return session.should_strip_auth(_on_host(target, there), url)
+        except ValueError:
+            return True
 
     def guarded_send(request, **kwargs):
-        if session.should_strip_auth(target, request.url):  # requests' own rule for Authorization
+        if elsewhere(request.url):
             for name in names:
                 request.headers.pop(name, None)
         else:
@@ -90,6 +204,15 @@ def _lines(headers: Union[None, str, Iterable[str]]) -> List[str]:
     return [str(line) for line in headers if str(line).strip()]
 
 
+def _sendable(text: str, what: str) -> None:
+    """HTTP header lines are sent as Latin-1: refuse a character outside it here, with a reason,
+    before the HTTP client fails on it mid-run."""
+    for ch in text:
+        if ord(ch) > 255:
+            raise RequestOptionError(f'{what} has a character HTTP headers can\'t carry ("{ch}"). '
+                                     "Encode the value the way the site expects it, for example percent-encoded.")
+
+
 def parse_headers(headers: Union[None, str, Iterable[str]], user_agent_hint: str = "") -> Dict[str, str]:
     """'Name: value' lines (or a list of them) as a dict, checked so nothing can be injected."""
     lines = _lines(headers)
@@ -99,6 +222,7 @@ def parse_headers(headers: Union[None, str, Iterable[str]], user_agent_hint: str
     for line in lines:
         if _CONTROL.search(line):
             raise RequestOptionError("Extra headers can't contain line breaks or control characters.")
+        _sendable(line, "An extra header")
         name, colon, value = line.partition(":")
         name, value = name.strip(), value.strip()
         if not colon or not name:
@@ -125,6 +249,7 @@ def parse_cookie(cookie: Optional[str]) -> Dict[str, str]:
         return {}
     if _CONTROL.search(cookie):
         raise RequestOptionError("Cookies can't contain line breaks or control characters.")
+    _sendable(cookie, "A cookie")
     if len(cookie) > MAX_VALUE:
         raise RequestOptionError(f"The cookies are longer than {MAX_VALUE} characters.")
     parsed: Dict[str, str] = {}

@@ -384,7 +384,8 @@ def _generate_discover_html(data: Dict[str, Any]) -> str:
     html += f'<section><div class="stats">{"".join(cards)}</div>'
     if data.get("error"):
         html += _note(f"Request failed: {_e(data['error'])} Results come from DNS and IP evidence only.", bad=True)
-    if tested and waf.get("detail"):
+    if waf.get("detail") and waf.get("state") != "not_run":
+        # Also when the normal request was refused and no test request went: the reason is the result.
         detail = str(waf["detail"]).strip().rstrip(".")
         html += _note(_e(detail[:1].upper() + detail[1:] + "."))
     elif not tested:
@@ -740,6 +741,10 @@ def _rate_headline(summary: Dict[str, Any]) -> Tuple[str, str, str]:
                  else ": " + ", ".join(f"{n} x {k}" for k, n in limited_by)) if limited_by else ""
         limited = summary.get("rate_limited_requests", 0)
         return head, "blocked", f"{limited} of {received} responses {'was' if limited == 1 else 'were'} limited{kinds}."
+    if summary.get("below_target_rate"):
+        return (f"No rate limiting at {summary.get('throughput_rps')} requests per second.", "through",
+                f"The {summary.get('rps')} requests per second asked for were not reached, so this says nothing "
+                "about that rate.")
     if summary.get("stopped_by_user"):
         return (f"No rate limiting at {summary.get('rps')} requests per second in the "
                 f"{float(summary.get('duration_seconds') or 0):.1f} s before you stopped.", "through",
@@ -775,7 +780,7 @@ def _request_strip(summary: Dict[str, Any]) -> str:
 
 
 def _generate_rate_limit_html(data: Dict[str, Any]) -> str:
-    from .rate_limiter import estimate_limit, estimate_note, limited_note
+    from .rate_limiter import estimate_limit, estimate_note, limited_note, rate_note
 
     summary = data.get("summary") or {}
     if summary.get("error"):
@@ -797,6 +802,9 @@ def _generate_rate_limit_html(data: Dict[str, Any]) -> str:
     overload = summary["limited_note"] if "limited_note" in summary else limited_note(summary)
     if overload and summary.get("rate_limit_detected"):
         notes += _note(_e(overload))
+    slow = summary["rate_note"] if "rate_note" in summary else rate_note(summary)
+    if slow and not summary.get("all_failed"):
+        notes += _note(_e(slow))
     html = _intro(data.get("target"), _e(head), _e(lead), cls)
 
     guess = summary.get("estimated_limit") or estimate_limit(summary)
