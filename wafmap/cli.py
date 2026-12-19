@@ -724,7 +724,9 @@ def discover(url: Optional[str], verbose: bool, debug: bool, user_agent: Optiona
             if debug:
                 _print_discover_debug(found)
             _print_saved(html, json, csv_path)
-            return
+            # Nothing was learnt about the site, so a script can tell: status 1, as signatures and
+            # rate-limit give when their first request fails. Reports are saved first.
+            raise SystemExit(1)
         ui.warning("Results below come from DNS and IP evidence only.")
     dns_note = dns_failure_note(found.dns) if found.http else None
     if dns_note:

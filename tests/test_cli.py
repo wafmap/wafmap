@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from click.testing import CliRunner
 
@@ -172,6 +174,36 @@ def test_discover_dns_failure_prints_plain_error(monkeypatch):
     assert "Error: nope.example was not found in DNS. Check the hostname for typos." in result.output
     assert "HTTPSConnectionPool" not in result.output
     assert "Request error" in debug.output and "NameResolutionError" in debug.output
+    # Nothing was learnt about the site: status 1, so a script can tell.
+    assert result.exit_code == 1 and debug.exit_code == 1
+
+
+def test_discover_that_learnt_nothing_still_saves_its_reports_before_status_1(monkeypatch, tmp_path):
+    cli_module = _import_cli_module(monkeypatch)
+    monkeypatch.setattr(cli_module, "run_discovery", lambda url, session=None, timeout=5, probe=False:
+                        cli_module.Discovery(target=url, http=None, dns=DnsResult(), evidence={},
+                                             error="nope.example was not found in DNS. Check the hostname for typos."))
+    json_path, csv_path = tmp_path / "out.json", tmp_path / "out.csv"
+
+    result = CliRunner().invoke(cli_module.cli, ["discover", "nope.example", "--json", str(json_path),
+                                                 "--csv", str(csv_path)])
+
+    assert result.exit_code == 1 and "Saved the JSON report" in result.output
+    assert "not found in DNS" in json.loads(json_path.read_text(encoding="utf-8"))["error"]
+    assert "not found in DNS" in csv_path.read_text(encoding="utf-8")
+
+
+def test_discover_with_no_answer_but_dns_evidence_is_status_0(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    evidence = {"AWS CloudFront": {"type": "cdn", "confidence": "possible", "items": []}}
+    monkeypatch.setattr(cli_module, "run_discovery", lambda url, session=None, timeout=5, probe=False:
+                        cli_module.Discovery(target=url, http=None, dns=DnsResult(), evidence=evidence,
+                                             error="down.example did not answer within 5 s."))
+
+    result = CliRunner().invoke(cli_module.cli, ["discover", "down.example"])
+
+    assert result.exit_code == 0, result.output
+    assert "Results below come from DNS and IP evidence only." in result.output and "AWS CloudFront" in result.output
 
 
 def test_cli_default_user_agent_is_wafmap_with_the_version():
