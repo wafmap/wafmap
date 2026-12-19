@@ -321,7 +321,7 @@ def test_signatures_placement_option(monkeypatch):
         {"name": "SQL_Injection", "payloads": [{"id": "a", "payload": "' OR 1=1"}]}])
     seen = {}
 
-    def fake_run(url, plugins, session, timeout, on_progress=None, delay=0, on_wait=None, placements=None,
+    def fake_run(url, plugins, session, timeout, on_progress=None, delay=0, on_wait=None, should_stop=None, placements=None,
                  on_planned=None):
         seen["placements"] = placements
         rows = [{"category": "SQL_Injection", "cwe": "N/A", "id": "a", "payload_display": "' OR 1=1",
@@ -485,3 +485,64 @@ def test_a_password_in_the_target_url_is_not_shown_or_saved(monkeypatch, tmp_pat
     assert seen["url"] == "https://user:s3cretpw@a.test/x"  # still sent with it
     assert "s3cretpw" not in result.output and "s3cretpw" not in out.read_text(encoding="utf-8")
     assert json.loads(out.read_text(encoding="utf-8"))["target"] == "https://a.test/x"
+
+
+# ---- Ctrl-C stops a run and keeps what it found ---------------------------------------------------
+
+def test_the_first_ctrl_c_asks_to_stop_and_the_second_aborts(monkeypatch):
+    import signal
+
+    cli_module = _import_cli_module(monkeypatch)
+    before = signal.getsignal(signal.SIGINT)
+    with cli_module._stop_on_interrupt() as should_stop:
+        assert should_stop() is False
+        signal.raise_signal(signal.SIGINT)
+        assert should_stop() is True
+        with pytest.raises(KeyboardInterrupt):
+            signal.raise_signal(signal.SIGINT)
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_a_signature_run_stopped_with_ctrl_c_shows_and_saves_what_it_found(monkeypatch, tmp_path):
+    import signal
+
+    cli_module = _import_cli_module(monkeypatch)
+    monkeypatch.setattr(cli_module, "load_attack_plugins", lambda: [
+        {"category": "XSS", "payloads": [{"id": f"x{n}", "payload": f"<p{n}>"} for n in range(5)]}])
+
+    def fake_run(url, plugins, session, timeout, on_progress=None, should_stop=None, **kwargs):
+        rows = []
+        for n in range(5):
+            if should_stop():
+                return {"baseline": {"status_code": 200, "blocked": False, "error": None}, "rows": rows,
+                        "stopped": f"Stopped by you: sent {len(rows)} of 5 payloads.", "planned": 5, "delay": 0,
+                        "waits": 0, "waited_seconds": 0, "placements": ["query"], "skipped_placements": {}}
+            rows.append({"category": "XSS", "cwe": "N/A", "id": f"x{n}", "payload_display": f"<p{n}>",
+                         "payload_raw": f"<p{n}>", "status": "PASSED", "http_code": 200, "reason": "HTTP 200",
+                         "vendor": None, "reached_app": False, "dropped": False, "placement": "query"})
+            if n == 1:
+                signal.raise_signal(signal.SIGINT)  # the user presses Ctrl-C while the second payload is out
+        raise AssertionError("the run was not asked to stop")
+
+    monkeypatch.setattr(cli_module.sigtest, "run_signature_test", fake_run)
+    out = tmp_path / "s.json"
+
+    result = CliRunner().invoke(cli_module.cli, ["signatures", "example.com", "-y", "--json", str(out)])
+
+    assert result.exit_code == 0, result.output
+    assert "Aborted" not in result.output
+    assert "Stopped by you: sent 2 of 5 payloads." in " ".join(result.output.split())
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert saved["stopped"] == "Stopped by you: sent 2 of 5 payloads." and len(saved["results"]) == 2
+
+
+def test_text_from_the_site_is_printed_without_invisible_characters():
+    from wafmap import ui
+    from wafmap.report import _e
+
+    # A right-to-left override shows "gro.live" as "evil.org"; zero-width characters hide a difference.
+    hostile = "safe\u202egro.live\u202c pay\u200bpal\ufeff \u2066x\u2069 soft\u00adhyphen \U000e0041tag \x1b[31mred"
+    assert ui.clean(hostile) == "safegro.live paypal x softhyphen tag [31mred"
+    assert _e(hostile + " <b>") == "safegro.live paypal x softhyphen tag \x1b[31mred &lt;b&gt;"
+    # Text that is only written in another script, or with accents and emoji, is left as it is.
+    assert ui.clean("caf\u00e9 \u0645\u0631\u062d\u0628\u0627 \u65e5\u672c \u2764\ufe0f") == "caf\u00e9 \u0645\u0631\u062d\u0628\u0627 \u65e5\u672c \u2764\ufe0f"

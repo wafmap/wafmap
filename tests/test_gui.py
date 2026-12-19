@@ -1105,6 +1105,8 @@ def test_gui_run_again_repeats_what_was_run():
     assert 'state !== "not_run"' not in page
     # A refused normal request's response is not headed as a test request's.
     assert 'testResponse(waf.response, waf.response_of)' in page and '"Normal request response"' in page
+    # Text from the site loses the characters that reorder or hide it before it is escaped.
+    assert '\\u202a-\\u202e' in page[page.index("const esc = "):page.index("const esc = ") + 200]
     # Signature gaps and Rate limits: request options are read when the run starts, not when it was set up.
     assert page.count("withOptions(body, ") == 2
     for setup in ("const body = {\n        url: site, delay:", "const body = { url: site, method:"):

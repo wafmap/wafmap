@@ -29,6 +29,12 @@ RESULT_LABELS = {"BLOCKED": ("blocked", DEFENSE), "PASSED": ("got through", THRO
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # C0 and C1 control characters, including ESC (\x1b) and CSI (\x9b).
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# Characters that print as nothing but change what is read: the ones that reorder the text around
+# them (direction marks, embeddings, overrides and isolates, which can make "gro.live" read as
+# "evil.org"), zero-width and joining characters, the soft hyphen, the byte-order mark, annotation
+# marks and the invisible tag characters.
+INVISIBLE = re.compile("[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb"
+                       "\U000e0000-\U000e007f]")
 INDENT = "  "
 
 
@@ -43,11 +49,12 @@ def visible_len(text: str) -> int:
 
 def clean(text) -> str:
     """
-    Make text from the network safe to print: one line, no control characters.
-    Headers, URLs, DNS names and page text come from the target and could carry
-    escape sequences that rewrite the terminal. Call this on every such value.
+    Make text from the network safe to print: one line, no control characters
+    and no invisible ones. Headers, URLs, DNS names and page text come from the
+    target and could carry escape sequences that rewrite the terminal, or marks
+    that show the text in another order than it is. Call this on every such value.
     """
-    return _CONTROL.sub("", " ".join(str(text).split()))
+    return _CONTROL.sub("", " ".join(INVISIBLE.sub("", str(text)).split()))
 
 
 def truncate(text: str, limit: int) -> str:

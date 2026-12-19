@@ -7,6 +7,7 @@ import random
 import re
 import signal
 import textwrap
+from contextlib import contextmanager
 from importlib import resources, metadata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Dict, List, Set, Optional, Any, Tuple
@@ -876,10 +877,11 @@ def _render_test_results(url: str, rows: List[dict], verbose: bool) -> None:
     ui.table(headers, body, shrink=len(headers) - 1 if verbose else headers.index("Payload"))
 
 
-def _run_evasion(url, run, plugins, techniques, session, timeout, delay, controls, max_requests) -> dict:
-    """The evasion phase after a signature run, with its own progress bar. The signature results are
-    complete by now, so the first Ctrl-C stops Evasion and keeps both parts; a second one aborts."""
-    planned = [0]
+@contextmanager
+def _stop_on_interrupt():
+    """Ctrl-C as a request to stop. While active, the first Ctrl-C only makes the function this
+    yields answer True: the run ends after the request in flight, and what it found so far is shown
+    and saved. A second Ctrl-C aborts, as Ctrl-C does everywhere else."""
     stop = [False]
 
     def on_interrupt(signum, frame) -> None:
@@ -892,11 +894,19 @@ def _run_evasion(url, run, plugins, techniques, session, timeout, delay, control
     except ValueError:  # not the main thread (an embedding program): leave Ctrl-C alone
         previous = None
     try:
-        return _evasion_with_progress(url, run, plugins, techniques, session, timeout, delay, controls,
-                                      max_requests, planned, lambda: stop[0])
+        yield lambda: stop[0]
     finally:
         if previous is not None:
             signal.signal(signal.SIGINT, previous)
+
+
+def _run_evasion(url, run, plugins, techniques, session, timeout, delay, controls, max_requests) -> dict:
+    """The evasion phase after a signature run, with its own progress bar. The first Ctrl-C stops
+    Evasion and keeps both parts; a second one aborts."""
+    planned = [0]
+    with _stop_on_interrupt() as should_stop:
+        return _evasion_with_progress(url, run, plugins, techniques, session, timeout, delay, controls,
+                                      max_requests, planned, should_stop)
 
 
 def _evasion_with_progress(url, run, plugins, techniques, session, timeout, delay, controls, max_requests,
@@ -1154,7 +1164,7 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
     if not yes:
         _confirm_signatures(shown_url, total_payloads, delay, evasion_most)
 
-    with ui.progress(total_payloads, "Sending payloads") as update:
+    with ui.progress(total_payloads, "Sending payloads") as update, _stop_on_interrupt() as should_stop:
         sent = [0]
 
         def progress(done: int, name: str) -> None:
@@ -1166,7 +1176,8 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
 
         run = sigtest.run_signature_test(url, plugins, session, timeout, on_progress=progress,
                                          delay=delay, on_wait=waiting, placements=placements,
-                                         on_planned=lambda n: update(sent[0], "", total=n))
+                                         on_planned=lambda n: update(sent[0], "", total=n),
+                                         should_stop=should_stop)
     evasion_result = None
     if evasion_on:
         evasion_result = _run_evasion(url, run, plugins, techniques, session, timeout, delay, evasion_controls,
@@ -1331,7 +1342,7 @@ def rate_limit(
     ui.rows([("Target", ui.clean(shown_url))] + _tls_rows(url) + _request_option_rows(options), indent="")
     if not yes:
         _confirm_rate_limit(shown_url, method.upper(), rps, window)
-    with ui.progress(rps * window, "Sending requests") as update:
+    with ui.progress(rps * window, "Sending requests") as update, _stop_on_interrupt() as should_stop:
         summary = test_rate_limiter(
             url=url,
             method=method.upper(),
@@ -1341,6 +1352,7 @@ def rate_limit(
             concurrency=concurrency,
             on_progress=lambda sent, statuses: update(sent, _status_counts(statuses)),
             session=session,
+            should_stop=should_stop,
         )
     summary = private.clean(summary)
     if summary.get("error"):
@@ -1417,6 +1429,11 @@ def _print_rate_limit_result(summary: dict) -> None:
         click.echo(ui.INDENT + click.style(f"No rate limiting at {summary.get('throughput_rps')} requests per second",
                                            fg=ui.THROUGH, bold=True))
         ui.paragraph(f"The {rps} requests per second asked for were not reached, so this says nothing about that rate.")
+    elif summary.get("stopped_by_user"):
+        click.echo(ui.INDENT + click.style(
+            f"No rate limiting at {rps} requests per second in the "
+            f"{float(summary.get('duration_seconds') or 0):.1f} s before you stopped", fg=ui.THROUGH, bold=True))
+        ui.paragraph("The full run might have shown more.")
     else:
         click.echo(ui.INDENT + click.style(f"No rate limiting at {rps} requests per second over {window} s",
                                            fg=ui.THROUGH, bold=True))
@@ -1427,7 +1444,10 @@ def _print_rate_limit_result(summary: dict) -> None:
     if summary.get("errors_from_request") and not summary.get("all_failed"):
         ui.paragraph(f"Requests started failing from request {summary['errors_from_request']}. The site may be "
                      "dropping connections to limit you, or it is overloaded.", style={"fg": ui.CAUTION})
-    if summary.get("stopped_after_rate_limiting"):
+    if summary.get("stopped_by_user"):
+        ui.paragraph(f"Stopped by you: {summary.get('requests_sent', 0)} of {summary.get('total_requests', rps * window)} "
+                     "requests were sent.", style={"fg": ui.CAUTION})
+    elif summary.get("stopped_after_rate_limiting"):
         ui.paragraph(f"Stopped early: {summary.get('stop_after_consecutive_limited')} limited responses in a row, "
                      "so there was nothing more to learn.", style={"dim": True})
     elif summary.get("stopped_at_time_limit"):

@@ -270,6 +270,22 @@ def test_metadata_must_match_whole_values_and_payload_ids_must_be_usable():
     ("(?P<a>x)(?P=a)", "backreference"),
     ("[", "isn't a valid regular expression"),
     ("a" * 201, "longer than 200"),
+    # choices that multiply: each one is harmless, together they never finish
+    ("(?:a?){32}b", "too many ways"),
+    ("x" + "a?" * 40 + "a{30}", "too many ways"),
+    ("x" + "a{0,32}" * 6 + "b", "too many ways"),
+    ("x[ab]{0,32}[ab]{0,32}[ab]{0,32}c", "too many ways"),
+    ("(?:a?b?){6}c", "too many ways"),
+    ("^a+" + "a?" * 26 + "b", "too many ways"),
+    ("(?:ab|a\\b)" * 8 + "!", "too many ways"),
+    ("^(?:aa?)+c", "too many ways"),
+    ("^(?:a?a?)+b", "too many ways"),
+    # the same parts in small numbers, and counts that leave no choice
+    ("https?://(?:www\\.)?example\\.com", None),
+    ("v\\d{1,2}\\.\\d{1,2}", None),
+    ("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}", None),
+    ("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", None),
+    ("(?:cat|dog|bird)-(?:red|green|blue)-(?:one|two|six)-(?:up|down)-(?:in|out)-(?:x|y)-(?:a|b)", None),
 ])
 def test_regex_limits(regex, problem):
     found = ps.regex_problem(regex)
@@ -303,19 +319,23 @@ def test_accepted_regexes_stay_fast_on_hostile_input():
 
     random.seed(7)
     atoms = ["a", "b", "x", "-", "\\.", "#", "\\d+", "\\w+", "[a-z]+", "[0-9a-f]+", "\\s*", "\\d{2}", "-?",
-             "(a|b)", "^", "$", ".{0,9}"]
+             "(a|b)", "^", "$", ".{0,9}", "a?", "\\w?", "[ab]{0,5}", "\\w{1,3}", "a{0,32}", "(?:a?){3}",
+             "(?:ab?){2}", "(?:a|ab)", "(?:\\w|\\w\\b)", "(?:a?b?){2}"]
     texts = ["a" * ps.MAX_REGEX_BODY, "1" * ps.MAX_REGEX_BODY, "a1" * (ps.MAX_REGEX_BODY // 2),
              "a-" * (ps.MAX_REGEX_BODY // 2), " " * ps.MAX_REGEX_BODY, "#1" * (ps.MAX_REGEX_BODY // 2)]
     slowest = 0.0
-    for _ in range(800):
-        pattern = "".join(random.choice(atoms) for _ in range(random.randint(2, 6)))
+    accepted = 0
+    for _ in range(1500):
+        pattern = "".join(random.choice(atoms) for _ in range(random.randint(2, 9)))
         if ps.regex_problem(pattern):
             continue
+        accepted += 1
         for text in texts:
             start = time.perf_counter()
             re.search(pattern, text, re.IGNORECASE)
             slowest = max(slowest, time.perf_counter() - start)
     assert slowest < 0.25
+    assert accepted > 100  # the rules still leave room to write patterns
 
 
 @pytest.mark.parametrize("a, b", [("XSS", "xss"), ("SQL_Injection", "sql-injection"), ("XSS", "XſS"),

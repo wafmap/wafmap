@@ -169,7 +169,7 @@ def test_rate_limit_run_reads_bounded_bodies(big_site, monkeypatch):
 def test_a_request_sent_exactly_reads_a_bounded_body_too(big_site, monkeypatch):
     base, sent = big_site
     monkeypatch.setattr(body_limit, "MAX_READ_BYTES", 10_000)
-    monkeypatch.setattr(body_limit.read_bounded, "__defaults__", (10_000,))
+    monkeypatch.setattr(body_limit.read_bounded, "__defaults__", (10_000, None))
     session = _session()
     with exact_send.exact_sending(session):
         request = exact_send.mark_exact(session.prepare_request(requests.Request("GET", base + "/endless")))
@@ -177,3 +177,131 @@ def test_a_request_sent_exactly_reads_a_bounded_body_too(big_site, monkeypatch):
 
     assert response.status_code == 200 and len(response.content) == 10_000
     assert sent["bytes"] < 20 * MEGABYTE
+
+
+# ---- a body that is slow instead of large ----------------------------------------------------------
+
+import gzip  # noqa: E402
+import time  # noqa: E402
+
+from wafmap import discovery  # noqa: E402
+
+# The time limit needs the body as it arrives, which urllib3 offers from 2.1 on.
+needs_read1 = pytest.mark.skipif(not hasattr(requests.packages.urllib3.response.HTTPResponse, "read1"),
+                                 reason="this urllib3 can't read a body as it arrives")
+PAGE = b"<html><body>" + b"a small page. " * 300 + b"</body></html>"
+
+
+@pytest.fixture
+def slow_site():
+    """A local site that sends /drip and /dripchunked a byte every 0.05 s for 3 s, /gzip a compressed
+    page in 7-byte chunks, and anything else a small page. It counts the connections it gets."""
+    seen = {"connections": 0}
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            seen["connections"] += 1
+            super().setup()
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            try:
+                self.send_response(200)
+                if path == "/drip":
+                    self.send_header("Content-Length", "60")
+                    self.end_headers()
+                    for _ in range(60):
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                elif path == "/dripchunked":
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    for _ in range(60):
+                        self.wfile.write(b"1\r\nx\r\n")
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                    self.wfile.write(b"0\r\n\r\n")
+                elif path == "/gzip":
+                    data = gzip.compress(PAGE)
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    for at in range(0, len(data), 7):
+                        piece = data[at:at + 7]
+                        self.wfile.write(b"%x\r\n%s\r\n" % (len(piece), piece))
+                    self.wfile.write(b"0\r\n\r\n")
+                else:
+                    self.send_header("Content-Length", str(len(PAGE)))
+                    self.end_headers()
+                    self.wfile.write(PAGE)
+            except OSError:
+                pass  # the client stopped reading and closed the connection
+
+        def log_message(self, *args):
+            pass
+
+    class QuietServer(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            pass
+
+    server = QuietServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", seen
+    server.shutdown()
+
+
+@needs_read1
+@pytest.mark.parametrize("path", ["/drip", "/dripchunked"])
+def test_a_body_sent_a_byte_at_a_time_is_cut_at_the_timeout(slow_site, path):
+    # Each byte comes well inside the timeout, so the timeout alone never ends this read.
+    base, _ = slow_site
+    session = _session()
+    with bounded_bodies(session):
+        start = time.monotonic()
+        response = session.get(base + path, timeout=0.4)
+        took = time.monotonic() - start
+
+    assert response.status_code == 200
+    assert took < 1.5  # the whole body takes 3 s
+    assert 0 < len(response.content) < 60 and set(response.content) == {ord("x")}  # what arrived is kept
+    assert response.wafmap_slow is True and response.wafmap_truncated is True
+
+
+@needs_read1
+def test_the_session_goes_on_after_a_body_was_cut_and_reuses_connections_otherwise(slow_site):
+    base, seen = slow_site
+    session = _session()
+    with bounded_bodies(session):
+        pages = [session.get(base + path, timeout=0.4) for path in ("/", "/gzip", "/", "/drip", "/", "/")]
+
+    assert [len(p.content) for p in pages[:3]] == [len(PAGE)] * 3 and pages[1].content == PAGE  # gzip is unpacked
+    assert [p.content for p in pages[4:]] == [PAGE, PAGE]
+    assert not any(getattr(p, "wafmap_truncated", False) for p in pages[:3] + pages[4:])
+    assert seen["connections"] == 2  # one, and a new one after the body that was cut
+
+
+def test_a_body_read_to_its_end_is_not_marked(slow_site):
+    base, _ = slow_site
+    session = _session()
+    with bounded_bodies(session):
+        response = session.get(base + "/gzip", timeout=5)
+    assert response.content == PAGE and not hasattr(response, "wafmap_slow")
+
+
+@needs_read1
+def test_discover_reads_a_slow_page_for_as_long_as_its_timeout(slow_site):
+    base, _ = slow_site
+    start = time.monotonic()
+    found = discovery.fetch(base + "/drip", timeout=0.4)
+    assert time.monotonic() - start < 1.5
+    assert found.status_code == 200 and 0 < len(found.body) < 60
+    assert discovery.fetch(base + "/gzip", timeout=5).body == PAGE.decode()
+
+
+@pytest.mark.parametrize("timeout, seconds", [(5, 5.0), (2.5, 2.5), ((3, 7), 7.0), (None, None), (0, None),
+                                              (True, None), ("5", None), ((1, None), None)])
+def test_the_time_a_body_gets_comes_from_the_requests_timeout(timeout, seconds):
+    assert body_limit.body_seconds(timeout) == seconds

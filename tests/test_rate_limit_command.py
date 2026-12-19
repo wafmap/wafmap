@@ -24,6 +24,7 @@ def test_rate_limit_command_passes_normalized_args(monkeypatch):
         concurrency,
         on_progress=None,
         session=None,
+        should_stop=None,
     ):
         captured["url"] = url
         captured["method"] = method
@@ -298,3 +299,30 @@ def test_rate_limit_command_hides_a_password_in_the_url(monkeypatch, tmp_path):
     assert seen["url"] == "https://user:s3cretpw@example.com/"  # sent with it
     assert "s3cretpw" not in result.output and "s3cretpw" not in out.read_text(encoding="utf-8")
     assert "https://example.com/home" in result.output
+
+
+def test_rate_limit_run_stopped_with_ctrl_c_shows_and_saves_what_it_measured(monkeypatch, tmp_path):
+    import signal
+
+    cli_module = _import_cli_module(monkeypatch)
+
+    def fake(should_stop=None, **kwargs):
+        assert should_stop() is False
+        signal.raise_signal(signal.SIGINT)  # the user presses Ctrl-C during the burst
+        assert should_stop() is True
+        return {"error": None, "rps": 5, "window_seconds": 20, "total_requests": 100, "requests_sent": 14,
+                "responses_received": 14, "statuses": {"200": 14}, "rate_limit_detected": False,
+                "stopped_by_user": True, "duration_seconds": 2.8, "throughput_rps": 4.99, "first_status": 200}
+
+    monkeypatch.setattr(cli_module, "test_rate_limiter", fake)
+    out = tmp_path / "r.json"
+
+    result = CliRunner().invoke(cli_module.cli, ["rate-limit", "example.com", "--rps", "5", "--window", "20", "-y",
+                                                 "--json", str(out)])
+
+    assert result.exit_code == 0, result.output
+    output = " ".join(result.output.split())
+    assert "No rate limiting at 5 requests per second in the 2.8 s before you stopped" in output
+    assert "over 20 s" not in output and "Aborted" not in output
+    assert "Stopped by you: 14 of 100 requests were sent." in output
+    assert json.loads(out.read_text(encoding="utf-8"))["summary"]["stopped_by_user"] is True

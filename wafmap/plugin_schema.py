@@ -65,6 +65,10 @@ MAX_IP_RANGES = 2000
 MIN_PREFIX = {4: 8, 6: 16}  # no network broader than a /8 (IPv4) or /16 (IPv6)
 _REPEATS = {_sre.MAX_REPEAT, _sre.MIN_REPEAT, getattr(_sre, "POSSESSIVE_REPEAT", _sre.MAX_REPEAT)} if _sre else set()
 LONG_REPEAT = 32  # a repeat allowed more times than this counts as unbounded
+# How many ways a pattern's optional parts, alternatives and counted repetitions may combine
+# (regex_ways). A regex engine that backtracks can try every one of them at every position of
+# the text before it gives up, so the number is a multiplier on the time a search takes.
+MAX_REGEX_WAYS = 100
 # Regular expressions only ever see this much text, so a slow one stays slow on a small input.
 MAX_REGEX_HEADER = 4096
 MAX_REGEX_BODY = 16 * 1024
@@ -359,6 +363,50 @@ def _regex_shape(items: Any, inside_repeat: bool) -> Optional[str]:
     return None
 
 
+def _exclusive(branches) -> bool:
+    """Whether at most one alternative can match at any place: each starts with its own ASCII
+    character, compared without case as wafmap matches."""
+    firsts = []
+    for branch in branches:
+        if not len(branch) or branch[0][0] != _sre.LITERAL or branch[0][1] > 127:
+            return False
+        firsts.append(chr(branch[0][1]).lower())
+    return len(set(firsts)) == len(firsts)
+
+
+def regex_ways(items) -> int:
+    """An upper estimate of how many ways the parsed pattern can match one stretch of text, capped
+    just above MAX_REGEX_WAYS. Each part that leaves a choice multiplies it: a counted repetition
+    with a range ({2,5}, ?) by the size of the range, and by what it repeats for each time round;
+    alternatives by how many there are, unless each starts with its own character. Fixed counts,
+    fixed text and sets leave no choice. A repetition without limit counts as one way (the
+    sequence rules keep it to one reading of the text) and may not repeat a part that has a choice
+    in it, as in (?:aa?)+ ."""
+    too_many = MAX_REGEX_WAYS + 1
+    ways = 1
+    for op, av in items:
+        if op in _REPEATS:
+            low, high, sub = av
+            inner = regex_ways(sub)
+            if _unbounded(op, av):
+                factor = 1 if inner == 1 else too_many
+            else:
+                factor = (high - low + 1) * inner ** high
+        elif op == _sre.SUBPATTERN:
+            factor = regex_ways(av[-1])
+        elif op == _sre.BRANCH:
+            each = [regex_ways(branch) for branch in av[1]]
+            factor = max(each) if _exclusive(av[1]) else sum(each)
+        elif op in (_sre.ASSERT, _sre.ASSERT_NOT):
+            factor = regex_ways(av[1])
+        elif op == getattr(_sre, "ATOMIC_GROUP", None):
+            factor = regex_ways(av)
+        else:
+            factor = 1
+        ways = min(ways * factor, too_many)
+    return ways
+
+
 def _unbounded(op, av) -> bool:
     return op in _REPEATS and (av[1] == _sre.MAXREPEAT or av[1] > LONG_REPEAT)
 
@@ -463,7 +511,12 @@ def regex_problem(text: Any) -> Optional[str]:
     try:
         if any(op in (_sre.ASSERT, _sre.ASSERT_NOT) for op, _ in _walk(parsed)):
             return "uses a lookahead or lookbehind; match the text directly"
-        return _regex_shape(parsed, False) or _sequence_problem(parsed, False)
+        problem = _regex_shape(parsed, False) or _sequence_problem(parsed, False)
+        if not problem and regex_ways(parsed) > MAX_REGEX_WAYS:
+            problem = ("has optional parts, alternatives or counted repetitions that combine in too many ways, "
+                       "which can take very long on some input; make parts required, give repetitions a fixed "
+                       "count, or split the pattern in two")
+        return problem
     except RecursionError:
         return "is nested too deeply"
 

@@ -12,6 +12,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from . import WEBSITE_URL, __version__, tls_fingerprint
 from .discovery import vendor_label
+from .ui import INVISIBLE
 
 _STYLE = """
 :root { color-scheme: light; }
@@ -183,8 +184,9 @@ def render_html_report(data: Dict[str, Any]) -> str:
 
 
 def _e(value: Any) -> str:
-    """HTML-escape a value; report data comes from untrusted target responses."""
-    return escape(str(value))
+    """HTML-escape a value; report data comes from untrusted target responses. Invisible characters
+    that reorder or hide text are left out, as they are in the terminal."""
+    return escape(INVISIBLE.sub("", str(value)))
 
 
 def now_timestamp() -> str:

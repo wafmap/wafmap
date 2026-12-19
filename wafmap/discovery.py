@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 import requests
 import urllib3
 
-from wafmap import plugin_schema, scope
+from wafmap import body_limit, plugin_schema, scope
 
 # What sending a request can raise: requests' own errors, and the ValueErrors the URL parser and the
 # HTTP client raise for an address they can't read. A redirect's Location is the site's own text, so
@@ -421,16 +421,23 @@ def _set_cookie_names(response: requests.Response) -> List[str]:
     return names
 
 
-def _read_capped_body(response: requests.Response) -> str:
+def _read_capped_body(response: requests.Response, timeout=None) -> str:
+    """The start of the body: at most MAX_BODY_BYTES, and what arrived within the request's
+    timeout, so a site that sends its page a byte at a time doesn't hold the run."""
     chunks, size = [], 0
+    seconds = body_limit.body_seconds(timeout)
+    deadline = time.monotonic() + seconds if seconds else None
+    pieces = body_limit.arriving(response, 8192)
     try:
-        for chunk in response.iter_content(chunk_size=8192):
+        for chunk in pieces:
             chunks.append(chunk)
             size += len(chunk)
-            if size >= MAX_BODY_BYTES:
+            if size >= MAX_BODY_BYTES or (deadline is not None and time.monotonic() >= deadline):
                 break
     except requests.RequestException:
         pass  # Headers are still usable even if the body is broken.
+    finally:
+        pieces.close()
     data = b"".join(chunks)[:MAX_BODY_BYTES]
     try:
         return data.decode(response.encoding or "utf-8", errors="replace")
@@ -453,7 +460,7 @@ def fetch(
     session = session or requests.Session()
     response = session.get(url, params=params, allow_redirects=True, timeout=timeout, stream=True)
     try:
-        body = _read_capped_body(response)
+        body = _read_capped_body(response, timeout)
     finally:
         response.close()
 

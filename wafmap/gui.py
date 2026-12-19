@@ -577,7 +577,8 @@ HTML_PAGE = r"""<!doctype html>
     // Started with --yes: the authorisation box starts ticked and stays ticked between runs.
     const ASSUME_YES = document.body.dataset.assumeYes === "1";
     if (ASSUME_YES) qsa("[data-ask-again]").forEach((el) => { el.textContent = "Stays ticked between runs (started with --yes)."; });
-    const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    // Text from the site is shown without the invisible characters that reorder or hide it.
+    const esc = (v) => String(v ?? "").replace(/[\u00ad\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]|[\u{e0000}-\u{e007f}]/gu, "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     const plural = (n, one, many) => n + " " + (n === 1 ? one : (many || one + "s"));
 
     function setStatus(id, message, state) {

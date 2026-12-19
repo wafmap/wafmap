@@ -207,7 +207,7 @@ class ExactAdapter(BaseAdapter):
             if not stream:
                 # Read now (up to the limit every test request has), then close: each exact request
                 # has its own connection.
-                body_limit.read_bounded(response)
+                body_limit.read_bounded(response, seconds=body_limit.body_seconds(timeout))
         except requests.RequestException as exc:
             conn.close()
             if isinstance(exc, requests.ConnectionError):  # what requests raises for a body cut short

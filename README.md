@@ -162,6 +162,8 @@ Useful options:
 
 Run `wafmap COMMAND -h` for every option.
 
+Ctrl-C during `signatures` or `rate-limit` stops the run after the request in flight and still shows and saves what was found; a second Ctrl-C aborts.
+
 Extra headers and cookies go only to the site you named, on its own port: its host, or the same name with or without `www.`, which wafmap tests as one site. A redirect or request anywhere else goes without them. Reports and exports list their names, never their values: a value the site sends back (a session cookie it sets again, a token a page echoes) is replaced with `(not shown)`, and a password written into the target URL is left out. The web UI has the same three fields under Request options. To see HTTPS traffic in an intercepting proxy, trust its certificate: `export REQUESTS_CA_BUNDLE=/path/to/proxy-ca.pem`. Inside Docker, `127.0.0.1` is the container itself: reach a proxy on your machine at `host.docker.internal`.
 
 ### Evasion
@@ -281,7 +283,7 @@ ip_ranges:                        # optional (1.2.0+): the vendor's published ed
 
 - **Cite your sources.** Use signals from the vendor's documentation or well-known fingerprints, and note where each one comes from. Leave a signal out rather than guess.
 - **Mark generic signals `weight: weak`.** A vendor is *confirmed* by one strong signal or two different weak ones.
-- **Keep regular expressions simple.** They run against every site, so wafmap refuses a plugin whose `regex` or `body_regex` is over 200 characters, uses a backreference, or repeats inside a repetition (such as `(a+)+`). `ip_ranges` must be public networks no broader than a /8 (IPv4) or /16 (IPv6). These limits apply to every plugin wafmap loads, whatever its source.
+- **Keep regular expressions simple.** They run against every site, so wafmap refuses a plugin whose `regex` or `body_regex` is over 200 characters, uses a backreference, repeats inside a repetition (such as `(a+)+`), or has optional parts, alternatives and counted repetitions that combine in too many ways (such as `(?:a?){32}`). `ip_ranges` must be public networks no broader than a /8 (IPv4) or /16 (IPv6). These limits apply to every plugin wafmap loads, whatever its source.
 - **Pick the right `type`.** A CDN is never reported as a WAF unless its block page is seen. A cloud WAF that is also the site's edge network, proxying and caching every request (as Imperva and Sucuri do), keeps `type: "waf"` and adds `edge: true`, so it shows under both CDN and WAF.
 
 ### Attack plugin

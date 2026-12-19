@@ -60,6 +60,8 @@ A dropped connection is weaker evidence than a block page: some WAFs and IPSes b
 
 **Large responses.** wafmap reads at most 1 MB of each response body, counted after decompression, in `signatures`, its Evasion phase and `rate-limit` (`discover` reads 64 KB). A site that answers with a very large or endless page can't stall a run or exhaust its memory. Block pages are matched in the first 64 KB, as before; an application error that only appears after the first megabyte of a page is not seen, so that payload counts as got through without **reached app**.
 
+**Slow responses.** A response body gets as long as the request timeout in all (5 seconds unless `--timeout` says otherwise), and what has arrived by then is what wafmap reads. A site that sends its page a few bytes at a time, each within the timeout, can't hold a run for longer. This needs urllib3 2.1 or later; with an older one only the size limit applies.
+
 ### Coverage
 
 Coverage is the share of payloads with a usable answer (blocked or got through) that were **confirmed** blocked: 80% or more is HIGH, 50% or more MEDIUM, otherwise LOW. Possible blocks count as answered but not as blocked. Rate-limited payloads and payloads with no answer don't count either way, and the report says how many payloads coverage rests on.
