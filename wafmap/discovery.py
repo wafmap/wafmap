@@ -794,18 +794,37 @@ _DNS_FAILURE_TEXT = ("NameResolutionError", "Failed to resolve", "Name or servic
 
 
 def describe_request_error(exc: BaseException, url: str = "", timeout: Optional[float] = None) -> str:
-    """One plain sentence saying why a request failed, instead of the raw exception."""
+    """One plain sentence saying why a request failed, instead of the raw exception. When the
+    request that failed is one the site redirected to, the sentence names that host and port, and
+    says the site named redirects there."""
     try:
         parsed = urlparse(url)
         host = parsed.hostname or url or "the target"
     except ValueError:  # an address urlparse refuses, such as http://[::1
         parsed, host = None, url
+    named = host
+    moved = False  # the request that failed went to another host than the one named
+    failed = getattr(getattr(exc, "request", None), "url", None)
+    if parsed is not None and isinstance(failed, str) and scope.host(failed):
+        if scope.host(failed) != scope.host(url):
+            host, moved = scope.host(failed), True
+        try:
+            parsed = urlparse(failed)  # its port and scheme are the ones the failure is about
+        except ValueError:
+            pass
     try:
         port = parsed.port or (80 if parsed.scheme == "http" else 443)
     except (AttributeError, ValueError):
         port = None
     within = f" within {timeout:g} s" if timeout else ""
     text = str(exc)
+
+    def say(what: str, hint: str = "", own_hint: str = "") -> str:
+        """`<host> <what>.` about the site named, or about the host it redirected to. own_hint is
+        advice about the address the user typed, so it is left out for a host they didn't type."""
+        if moved:
+            return f"{named} redirects to {host}, which {what}." + (f" {hint}" if hint else "")
+        return f"{host} {what}." + "".join(f" {extra}" for extra in (hint, own_hint) if extra)
     if isinstance(exc, (requests.exceptions.InvalidURL, requests.exceptions.MissingSchema,
                         requests.exceptions.InvalidSchema)):
         return f"{url or 'The target'} is not a valid URL or hostname."
@@ -816,26 +835,31 @@ def describe_request_error(exc: BaseException, url: str = "", timeout: Optional[
             return f"{url or 'The target'} is not a valid URL or hostname."
         return f"{host} answered with a redirect wafmap can't follow: the address it gives isn't valid."
     if isinstance(exc, requests.exceptions.SSLError):
+        if moved:
+            return (f"{named} redirects to {host}, where the TLS handshake failed (certificate or protocol "
+                    "problem).")
         return (f"The TLS handshake with {host} failed (certificate or protocol problem). "
                 f"Try http://{host} if the site does not serve HTTPS.")
     if isinstance(exc, requests.exceptions.ConnectTimeout):
-        return f"{host} did not accept a connection{within}. It may be down or dropping traffic."
+        return say(f"did not accept a connection{within}", "It may be down or dropping traffic.")
     if isinstance(exc, requests.exceptions.ReadTimeout):
-        return f"{host} accepted the connection but did not respond{within}."
+        return say(f"accepted the connection but did not respond{within}")
     if isinstance(exc, requests.exceptions.TooManyRedirects):
-        return f"{host} redirected too many times."
+        return f"{named} redirected too many times."
     if isinstance(exc, requests.exceptions.ProxyError):
         return "The proxy could not be reached or refused the request. Check that it is running and its address."
     if isinstance(exc, requests.ConnectionError):
         if any(marker in text for marker in _DNS_FAILURE_TEXT):
-            return f"{host} was not found in DNS. Check the hostname for typos."
+            return say("was not found in DNS", own_hint="Check the hostname for typos.")
         lowered = text.lower()
         if "refused" in lowered:
             where = f" on port {port}" if port else ""
-            return f"{host} refused the connection{where}."
+            return say(f"refused the connection{where}")
         if "reset" in lowered or "aborted" in lowered or "remotedisconnected" in lowered:
-            return f"{host} closed the connection without responding. A firewall may have dropped the request."
-        return f"Could not connect to {host}."
+            return say("closed the connection without responding", "A firewall may have dropped the request.")
+        return say("could not be connected to") if moved else f"Could not connect to {host}."
+    if moved:
+        return f"{named} redirects to {host}, where the request failed ({type(exc).__name__})."
     return f"The request to {host} failed ({type(exc).__name__})."
 
 

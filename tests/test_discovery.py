@@ -1538,3 +1538,50 @@ def test_html_report_names_the_rate_that_was_reached():
     assert "No rate limiting at 3.2 requests per second." in page
     assert "No rate limiting at 10 requests per second" not in page
     assert "not the 10 asked for" in page
+
+
+# ---- a failure at a host the site redirected to ---------------------------------------------------
+
+def _failed_at(kind, url, text="boom"):
+    """The exception requests raises when the request to `url` fails: it carries that request."""
+    return kind(text, request=requests.Request("GET", url).prepare())
+
+
+@pytest.mark.parametrize("kind, text, failed_at, message", [
+    (requests.ConnectionError, "Failed to resolve 'login.example.net' ([Errno 8] nodename nor servname provided)",
+     "https://login.example.net/start",
+     "www.example.com redirects to login.example.net, which was not found in DNS."),
+    (requests.ConnectionError, "[Errno 61] Connection refused", "http://login.example.net:8080/",
+     "www.example.com redirects to login.example.net, which refused the connection on port 8080."),
+    (requests.ConnectionError, "Connection reset by peer", "https://login.example.net/",
+     "www.example.com redirects to login.example.net, which closed the connection without responding. "
+     "A firewall may have dropped the request."),
+    (requests.ConnectionError, "something else", "https://login.example.net/",
+     "www.example.com redirects to login.example.net, which could not be connected to."),
+    (requests.exceptions.ConnectTimeout, "timed out", "https://login.example.net/",
+     "www.example.com redirects to login.example.net, which did not accept a connection within 5 s. "
+     "It may be down or dropping traffic."),
+    (requests.exceptions.ReadTimeout, "timed out", "https://login.example.net/",
+     "www.example.com redirects to login.example.net, which accepted the connection but did not respond within 5 s."),
+    (requests.exceptions.SSLError, "certificate verify failed", "https://login.example.net/",
+     "www.example.com redirects to login.example.net, where the TLS handshake failed (certificate or protocol problem)."),
+    # The same host on another port or scheme: no "redirects to", but the port is the one that failed.
+    (requests.ConnectionError, "[Errno 61] Connection refused", "http://www.example.com:8080/",
+     "www.example.com refused the connection on port 8080."),
+    (requests.ConnectionError, "[Errno 61] Connection refused", "http://www.example.com/",
+     "www.example.com refused the connection on port 80."),
+    # The request that failed is the one that was named: the wording is the one it always had.
+    (requests.ConnectionError, "[Errno 61] Connection refused", "https://www.example.com/",
+     "www.example.com refused the connection on port 443."),
+    (requests.ConnectionError, "Name or service not known", "https://www.example.com/",
+     "www.example.com was not found in DNS. Check the hostname for typos."),
+    (requests.exceptions.TooManyRedirects, "Exceeded 30 redirects.", "https://login.example.net/loop",
+     "www.example.com redirected too many times."),
+])
+def test_a_failure_after_a_redirect_names_the_host_that_failed(kind, text, failed_at, message):
+    assert discovery.describe_request_error(_failed_at(kind, failed_at, text), "https://www.example.com/", 5) == message
+
+
+def test_a_failure_without_its_request_is_about_the_site_named():
+    assert discovery.describe_request_error(requests.ConnectionError("Connection refused"), "https://www.example.com", 5) \
+        == "www.example.com refused the connection on port 443."

@@ -203,10 +203,12 @@ def load_user_agents() -> List[str]:
 
 
 def normalize_url(url: str) -> str:
-    """Ensure URL has a scheme; default to HTTPS if missing."""
-    if not url.startswith(("http://", "https://")):
-        return f"https://{url}"
-    return url
+    """The address with a scheme: https:// when none is typed. A scheme typed in capitals
+    (HTTP://, Https://) is the same scheme, written in lower case."""
+    scheme, separator, rest = url.partition("://")
+    if separator and scheme.lower() in ("http", "https"):
+        return f"{scheme.lower()}://{rest}"
+    return f"https://{url}"
 
 
 def _status_sort_key(status: str) -> int:

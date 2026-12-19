@@ -546,3 +546,34 @@ def test_text_from_the_site_is_printed_without_invisible_characters():
     assert _e(hostile + " <b>") == "safegro.live paypal x softhyphen tag \x1b[31mred &lt;b&gt;"
     # Text that is only written in another script, or with accents and emoji, is left as it is.
     assert ui.clean("caf\u00e9 \u0645\u0631\u062d\u0628\u0627 \u65e5\u672c \u2764\ufe0f") == "caf\u00e9 \u0645\u0631\u062d\u0628\u0627 \u65e5\u672c \u2764\ufe0f"
+
+
+# ---- the scheme of the address typed --------------------------------------------------------------
+
+@pytest.mark.parametrize("typed, read_as", [
+    ("example.com", "https://example.com"),
+    ("http://example.com/a", "http://example.com/a"),
+    ("HTTP://example.com/a", "http://example.com/a"),
+    ("Https://Example.com/Path?Q=1", "https://Example.com/Path?Q=1"),  # only the scheme is rewritten
+    ("HTTPS://example.com", "https://example.com"),
+    ("example.com/next?to=http://other.test/", "https://example.com/next?to=http://other.test/"),
+    ("example.com:8443", "https://example.com:8443"),
+])
+def test_a_scheme_typed_in_capitals_is_the_same_scheme(monkeypatch, typed, read_as):
+    from wafmap import gui
+
+    cli_module = _import_cli_module(monkeypatch)
+    assert cli_module.normalize_url(typed) == read_as
+    assert gui.normalize_url(typed) == read_as
+
+
+def test_discover_sends_to_the_host_when_the_scheme_is_in_capitals(monkeypatch):
+    cli_module = _import_cli_module(monkeypatch)
+    seen = []
+    _list_discovery(cli_module, monkeypatch, seen)
+
+    result = CliRunner().invoke(cli_module.cli, ["discover", "HTTPS://a.test/x"])
+
+    assert result.exit_code == 0, result.output
+    assert [url for url, _, _ in seen] == ["https://a.test/x"]
+    assert "https://HTTPS" not in result.output

@@ -1383,9 +1383,12 @@ def _request_error(exc: requests.RequestException, payload: dict) -> str:
 
 
 def normalize_url(url: str) -> str:
-    if not url.startswith(("http://", "https://")):
-        return f"https://{url}"
-    return url
+    """The address with a scheme: https:// when none is typed. A scheme typed in capitals
+    (HTTP://, Https://) is the same scheme, written in lower case."""
+    scheme, separator, rest = url.partition("://")
+    if separator and scheme.lower() in ("http", "https"):
+        return f"{scheme.lower()}://{rest}"
+    return f"https://{url}"
 
 
 def _load_user_agents() -> List[str]:
