@@ -155,9 +155,11 @@ def _iter_header_matches(
 
 
 def _value_matches(value: str, contains: Optional[str], regex: Optional[str]) -> bool:
-    if contains is not None and contains not in value.lower():
+    if contains is not None and (not isinstance(contains, str) or contains not in value.lower()):
         return False
     if regex is not None:
+        if not isinstance(regex, str):  # a plugin value that isn't text matches nothing
+            return False
         try:
             return re.search(regex, value[:plugin_schema.MAX_REGEX_HEADER], re.IGNORECASE) is not None
         except re.error:
@@ -318,7 +320,10 @@ def detect_waf_with_evidence(
             continue
 
         strong = [e for e in evidence if e["weight"] == STRONG]
-        distinct = {(e["source"], e["header"].lower(), e["value"]) for e in evidence}
+        # One header is one signal, whatever it says: X-Cache reading HIT on one redirect hop and
+        # MISS on the next is still only X-Cache. Cookies, CNAMEs and addresses count by value.
+        distinct = {(e["source"], e["header"].lower(), None if e["source"] == "header" else e["value"])
+                    for e in evidence}
         confidence = CONFIRMED if strong or len(distinct) >= 2 else POSSIBLE
         best = (strong or evidence)[0]
         vendor_type = str(plugin.get("type", OTHER)).lower()
@@ -353,7 +358,7 @@ def attach_hosts(evidence: Dict[str, dict], http: Optional[FetchResult], dns: Dn
     for info in evidence.values():
         hosts = []
         for item in info.get("evidence", []):
-            host = _evidence_host(item, header_hosts, http, dns)
+            host = _evidence_host(item, header_hosts, http, dns, final_host)
             if host:
                 item["host"] = host
                 if host not in hosts:
@@ -382,7 +387,8 @@ def dns_summary(dns: DnsResult) -> dict:
     return {"cnames": dns.cnames, "addresses": dns.addresses, "by_host": dns.by_host, "failed": dns.failed}
 
 
-def _evidence_host(item: dict, header_hosts, http: Optional[FetchResult], dns: DnsResult) -> Optional[str]:
+def _evidence_host(item: dict, header_hosts, http: Optional[FetchResult], dns: DnsResult,
+                   final_host: str = "") -> Optional[str]:
     source, value = item.get("source"), item.get("value")
     if source == "header":
         wanted = str(item.get("header", "")).lower()
@@ -393,9 +399,9 @@ def _evidence_host(item: dict, header_hosts, http: Optional[FetchResult], dns: D
         return http.cookie_hosts.get(value)
     elif source in ("dns", "ip"):
         key = "cnames" if source == "dns" else "addresses"
-        for host, answer in dns.by_host.items():
-            if value in answer.get(key, []):
-                return host
+        hosts = [host for host, answer in dns.by_host.items() if value in answer.get(key, [])]
+        # Several hosts can share an address or a CNAME: the final host counts when it is one of them.
+        return final_host if final_host in hosts else (hosts[0] if hosts else None)
     return None
 
 
@@ -440,9 +446,10 @@ def _read_capped_body(response: requests.Response, timeout=None) -> str:
         pieces.close()
     data = b"".join(chunks)[:MAX_BODY_BYTES]
     try:
-        return data.decode(response.encoding or "utf-8", errors="replace")
-    except LookupError:
-        return data.decode("utf-8", errors="replace")
+        text = data.decode(response.encoding or "utf-8", errors="replace")
+    except (LookupError, ValueError):  # a character set that doesn't exist, or isn't a text encoding
+        text = data.decode("utf-8", errors="replace")
+    return body_limit.clean_text(text)
 
 
 def fetch(
@@ -500,6 +507,18 @@ def sendable(url: str) -> bool:
     except ValueError:
         return False
     return bool(host) and all(0 < len(label) <= 63 for label in host.rstrip(".").split("."))
+
+
+def _preparable(url: str) -> bool:
+    """Does the HTTP client take this address as an http(s) request? It refuses, before sending,
+    one with a port out of range or a scheme it has no connection for."""
+    if not url or not sendable(url):
+        return False
+    try:
+        prepared = requests.Request("GET", url).prepare()
+    except (requests.RequestException, ValueError):
+        return False
+    return str(prepared.url).lower().startswith(("http://", "https://"))
 
 
 def _lower_headers(headers: Mapping[str, str]) -> Dict[str, Tuple[str, str]]:
@@ -829,6 +848,9 @@ def describe_request_error(exc: BaseException, url: str = "", timeout: Optional[
         return f"{host} {what}." + "".join(f" {extra}" for extra in (hint, own_hint) if extra)
     if isinstance(exc, (requests.exceptions.InvalidURL, requests.exceptions.MissingSchema,
                         requests.exceptions.InvalidSchema)):
+        if _preparable(url):
+            # The address named is one the HTTP client takes, so the one it redirects to is the problem.
+            return f"{named} answered with a redirect wafmap can't follow: the address it gives isn't valid."
         return f"{url or 'The target'} is not a valid URL or hostname."
     if not isinstance(exc, requests.RequestException) and isinstance(exc, (ValueError, urllib3.exceptions.HTTPError)):
         # Raised by the URL parser or the HTTP client itself: the address named, or one the site

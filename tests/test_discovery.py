@@ -1585,3 +1585,92 @@ def test_a_failure_after_a_redirect_names_the_host_that_failed(kind, text, faile
 def test_a_failure_without_its_request_is_about_the_site_named():
     assert discovery.describe_request_error(requests.ConnectionError("Connection refused"), "https://www.example.com", 5) \
         == "www.example.com refused the connection on port 443."
+
+
+# --- a redirect the HTTP client refuses before sending ----------------------------------------------
+
+@pytest.mark.parametrize("kind, text", [
+    (requests.exceptions.InvalidSchema, "No connection adapters were found for 'tel:123'"),
+    (requests.exceptions.InvalidSchema, "No connection adapters were found for 'ftp://files.example.com/x'"),
+    (requests.exceptions.InvalidURL, "Failed to parse: http://www.example.com:99999/"),
+    (requests.exceptions.MissingSchema, "Invalid URL '//': No scheme supplied."),
+])
+def test_a_redirect_to_an_address_the_client_refuses_is_not_blamed_on_the_address_typed(kind, text):
+    assert discovery.describe_request_error(kind(text), "https://www.example.com/", 5) \
+        == "www.example.com answered with a redirect wafmap can't follow: the address it gives isn't valid."
+
+
+@pytest.mark.parametrize("typed", ["http://www.example.com:99999/", "ftp://www.example.com/", "http://a..b/", ""])
+def test_an_address_the_client_refuses_is_still_called_invalid_when_it_is_the_one_typed(typed):
+    message = discovery.describe_request_error(requests.exceptions.InvalidURL("refused"), typed, 5)
+    assert message == f"{typed or 'The target'} is not a valid URL or hostname."
+
+
+# --- a body in a character set that is not one -------------------------------------------------------
+
+@pytest.mark.parametrize("encoding", ["undefined", "idna", "no-such-charset"])
+def test_a_page_in_a_character_set_that_is_not_a_text_encoding_is_still_read(encoding):
+    page = _FakeResponse("https://www.example.com/", 200, {"Server": "cloudflare", "CF-Ray": "abc"},
+                         body="Accès refusé".encode())
+    page.encoding = encoding
+
+    found = fetch("https://www.example.com", session=_FakeSession(page))
+
+    assert found.status_code == 200 and found.body == "Accès refusé"
+    assert found.headers["CF-Ray"] == "abc"  # the headers are what vendors are found in
+
+
+def test_a_page_that_decodes_to_half_a_character_can_be_printed_and_saved():
+    page = _FakeResponse("https://www.example.com/", 403, {}, body=b"Access denied. Incident \\ud800 id")
+    page.encoding = "unicode_escape"
+
+    body = fetch("https://www.example.com", session=_FakeSession(page)).body
+
+    assert body == "Access denied. Incident \ufffd id"
+    body.encode("utf-8")
+
+
+# --- what counts as two signals, and which host a shared address belongs to --------------------------
+
+def test_one_weak_header_with_another_value_on_a_redirect_hop_is_still_one_signal(monkeypatch):
+    _use_plugins(monkeypatch, [{"name": "Edge Cache", "patterns": [
+        {"header": "x-cache", "contains": "hit", "weight": "weak"},
+        {"header": "x-cache", "contains": "miss", "weight": "weak"},
+    ]}])
+
+    found = detect_waf_with_evidence([{"X-Cache": "MISS"}, {"X-Cache": "HIT"}])
+
+    assert found["Edge Cache"]["confidence"] == "possible"
+    assert len(found["Edge Cache"]["evidence"]) == 2  # both are still listed
+
+
+def test_two_weak_cookies_are_still_two_signals(monkeypatch):
+    _use_plugins(monkeypatch, [{"name": "Edge Cache", "cookies": [
+        {"name": "edge_a", "weight": "weak"}, {"name": "edge_b", "weight": "weak"}]}])
+
+    found = detect_waf_with_evidence({}, cookies=["edge_a", "edge_b"])
+
+    assert found["Edge Cache"]["confidence"] == "confirmed"
+
+
+def test_a_matcher_value_that_is_not_text_matches_nothing(monkeypatch):
+    _use_plugins(monkeypatch, [{"name": "Number", "patterns": [{"header": "x-num", "regex": 123}]},
+                               {"name": "List", "patterns": [{"header": "x-num", "contains": ["1"]}]}])
+
+    assert detect_waf({"X-Num": "123"}) == []
+
+
+def test_a_vendor_found_by_an_address_the_final_host_shares_is_not_called_redirect_only(monkeypatch):
+    monkeypatch.setattr(discovery, "fetch", lambda url, session=None, timeout=5: FetchResult(
+        url="https://www.example.com/", status_code=200, headers={}, header_chain=[{}, {}],
+        chain_urls=["https://www.example.com/", "https://example.com/"], redirects=["https://example.com/"],
+    ))
+    monkeypatch.setattr(discovery.socket, "gethostbyname_ex", _fake_dns({
+        "example.com": ("example.com", [], ["104.16.1.1"]),
+        "www.example.com": ("www.example.com", [], ["104.16.1.1"]),
+    }))
+
+    found = run_discovery("https://example.com").evidence["Cloudflare"]
+
+    assert found["redirect_only"] is False and found["hosts"] == ["www.example.com"]
+    assert discovery.vendor_label("Cloudflare", found) == "Cloudflare"
