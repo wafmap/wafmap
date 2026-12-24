@@ -263,6 +263,7 @@ def test_a_client_blocked_after_the_signature_run_stops_it(waf):
     server.state["block_all"] = True
     result = evasion.run_evasion(url, signature, [SQL_PLUGIN], [CASE, ENCODINGS], session)
     assert result["rows"] == [] and "refuses wafmap's normal request too" in result["not_run"]
+    assert "seems to block the whole client after attack payloads" in result["not_run"] and "delay" not in result["not_run"]
 
 
 def test_a_client_blocked_mid_run_turns_held_rows_into_errors(waf):
@@ -280,6 +281,7 @@ def test_a_client_blocked_mid_run_turns_held_rows_into_errors(waf):
 
     result = evasion.run_evasion(url, signature, [SQL_PLUGIN], [many], session, on_progress=progress)
     assert result["stopped"].startswith("Stopped early: the site now refuses wafmap's normal request too")
+    assert "seems to block the whole client after attack payloads" in result["stopped"] and "delay" not in result["stopped"]
     statuses = [r["status"] for r in result["rows"]]
     assert len(statuses) == 2 + evasion.RECHECK_AFTER_HELD
     assert all(s == sig.ERROR for s in statuses[2:])

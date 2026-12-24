@@ -444,6 +444,16 @@ def client_refused(session, url: str, timeout: int, result: dict, match_block=No
         return None
 
 
+def refusal_note(refused: str) -> str:
+    """What a refused normal request says about the site, given what it got instead (client_refused()).
+    Which way the site recognises the client (address or session) isn't known, so it isn't said."""
+    if refused == "HTTP 429":
+        return "It limits this client's requests. " + RATE_LIMIT_HINT
+    if refused == "no answer":
+        return "Either it now drops everything this client sends, or it is down."
+    return "It seems to block the whole client after attack payloads, not only the requests that carry them."
+
+
 def _not_the_payload(rows: List[dict]) -> None:
     """Blocks answered while the site was refusing the client: errors, since they say nothing about the payload."""
     for row in rows:
@@ -786,11 +796,10 @@ def _send_payloads(session, url, plugins, timeout, placements, baseline, result,
                 return stopped_by_user()
             if refused:
                 _not_the_payload(since_check)
-                result["stopped"] = (f"Stopped early: the site now refuses wafmap's normal request too ({refused}), "
-                                     "probably because of the payloads sent before it. The last "
-                                     f"{len(since_check)} blocked results can't be told from that, so they are "
-                                     f"errors. Sent {len(result['rows'])} of {planned} payloads. "
-                                     "Try again later, with a delay between payloads.")
+                result["stopped"] = (f"Stopped early: the site now refuses wafmap's normal request too ({refused}). "
+                                     f"{refusal_note(refused)} The last {len(since_check)} blocked results "
+                                     "can't be told from that, so they are errors. "
+                                     f"Sent {len(result['rows'])} of {planned} payloads.")
                 return result
             since_check = []
     # Blocks since the last check, at the end of the run: one more check, so a client refused near
@@ -801,6 +810,7 @@ def _send_payloads(session, url, plugins, timeout, placements, baseline, result,
             _not_the_payload(since_check)
             one = len(since_check) == 1
             result["stopped"] = (f"After the last payload, the site refused wafmap's normal request too ({refused}). "
+                                 f"{refusal_note(refused)} "
                                  f"The last {'blocked result' if one else f'{len(since_check)} blocked results'} "
                                  f"can't be told from that, so {'it is an error' if one else 'they are errors'}.")
     return result

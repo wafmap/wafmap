@@ -793,6 +793,8 @@ def test_a_client_refused_mid_run_is_not_counted_as_blocked():
     assert "refused wafmap's normal request too" in run["rows"][-1]["reason"]
     assert run["stopped"].startswith("Stopped early: the site now refuses wafmap's normal request too (HTTP 403)")
     assert f"Sent {2 + check_after} of 15 payloads" in run["stopped"]
+    # Such a site blocks the client, not its pace: no advice to add a delay.
+    assert "seems to block the whole client after attack payloads" in run["stopped"] and "delay" not in run["stopped"]
     assert site.normal_calls == 2  # at the start, and after the blocks in a row
     summary = signature_tests.summarize(run["rows"], run["planned"])
     assert (summary["blocked"], summary["confirmed_blocked"], summary["errors"]) == (0, 0, check_after)
@@ -813,6 +815,18 @@ def test_a_client_refused_near_the_end_is_caught_after_the_last_payload():
     assert [row["status"] for row in run["rows"]] == ["PASSED", "ERROR", "ERROR"]
     assert run["stopped"].startswith("After the last payload, the site refused wafmap's normal request too (HTTP 403)")
     assert "The last 2 blocked results" in run["stopped"]
+    assert "seems to block the whole client after attack payloads" in run["stopped"] and "delay" not in run["stopped"]
+
+
+@pytest.mark.parametrize("answer, says, delay", [
+    (429, "It limits this client's requests. Add a delay between payloads", True),
+    ("drop", "Either it now drops everything this client sends, or it is down.", False),
+])
+def test_a_refused_client_check_says_what_the_refusal_looks_like(answer, says, delay):
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(3), _FlakySite([403], normal=[200, answer]))
+    assert [row["status"] for row in run["rows"]] == ["ERROR"] * 3
+    assert says in run["stopped"] and ("delay" in run["stopped"]) is delay
+    assert "whole client" not in run["stopped"]
 
 
 def test_a_payload_that_gets_through_shows_the_client_is_not_refused():

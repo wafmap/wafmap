@@ -445,10 +445,9 @@ def _send_plan_within(url, session, timeout, delay, plan, result, normal_status,
         if check.get("status_code") is None:
             return "the site no longer answers wafmap's normal request"
         if check.get("blocked"):
-            return ("the site now refuses wafmap's normal request too (" +
-                    (f"{check['vendor']} block page" if check.get("vendor") else f"HTTP {check['status_code']}") +
-                    "), probably because of the signature run; evasion results would all look held. "
-                    "Try again later or with a delay between payloads")
+            refused = f"{check['vendor']} block page" if check.get("vendor") else f"HTTP {check['status_code']}"
+            return (f"the site now refuses wafmap's normal request too ({refused}), so evasion results would all "
+                    f"look held. {sig.refusal_note(refused).rstrip('.')}")
         return None
 
     def stopped_by_user() -> dict:
