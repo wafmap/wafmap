@@ -431,3 +431,162 @@ def test_an_update_does_not_read_a_redirects_body_to_its_end(redirecting_site, m
     with pytest.raises(updates.UpdateError, match="HTTP 302"):
         updates.Fetcher(session=_session()).get("endless", 10_000)
     assert max(kept()) <= 10_000 and seen["bytes"] < 20 * MEGABYTE
+
+
+# ---- compressed bodies are unpacked here, a piece at a time ---------------------------------------
+
+import tracemalloc  # noqa: E402
+import zlib  # noqa: E402
+
+
+def _raw_deflate(data):
+    packer = zlib.compressobj(9, zlib.DEFLATED, -zlib.MAX_WBITS)
+    return packer.compress(data) + packer.flush()
+
+
+PACKED = {
+    "/gzip": ("gzip", gzip.compress(PAGE)),
+    "/deflate": ("deflate", zlib.compress(PAGE)),
+    "/rawdeflate": ("deflate", _raw_deflate(PAGE)),
+    "/members": ("gzip", gzip.compress(PAGE[:100]) + gzip.compress(PAGE[100:])),
+    "/trailing": ("gzip", gzip.compress(PAGE) + b"something after the end"),
+    "/both": ("deflate, gzip", gzip.compress(zlib.compress(PAGE))),
+    "/upper": ("GZIP", gzip.compress(PAGE)),
+    "/twice": ("gzip, gzip", gzip.compress(gzip.compress(b"\0" * (64 * MEGABYTE), 9), 9)),
+    "/sixtimes": (", ".join(["gzip"] * 6), b"never read"),
+    "/notgzip": ("gzip", b"not gzip at all"),
+}
+
+
+@pytest.fixture
+def packed_site():
+    """A local site that answers each path in PACKED with that body and Content-Encoding, /blocks
+    with a gzip body of empty blocks sent every 0.05 s for 3 s, and /stall with the start of a
+    page and then nothing."""
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            try:
+                self.send_response(200)
+                if path == "/blocks":
+                    self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03")
+                    for _ in range(60):
+                        self.wfile.write(b"\x00\x00\x00\xff\xff")  # a block with nothing in it
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                elif path == "/stall":
+                    self.send_header("Content-Length", "1000")
+                    self.end_headers()
+                    self.wfile.write(b"the start of a page")
+                    self.wfile.flush()
+                    time.sleep(3)
+                else:
+                    coding, body = PACKED[path]
+                    self.send_header("Content-Encoding", coding)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+            except OSError:
+                pass  # the client stopped reading and closed the connection
+
+        def log_message(self, *args):
+            pass
+
+    class QuietServer(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            pass
+
+    server = QuietServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+
+
+@pytest.mark.parametrize("path", ["/gzip", "/deflate", "/rawdeflate", "/members", "/trailing", "/both", "/upper"])
+def test_a_compressed_page_is_unpacked_whatever_way_it_was_packed(packed_site, path):
+    session = _session()
+    with bounded_bodies(session):
+        response = session.get(packed_site + path, timeout=5)
+    assert response.content == PAGE and not getattr(response, "wafmap_truncated", False)
+
+
+def test_a_body_compressed_twice_is_cut_at_the_limit_and_never_unpacked_whole(packed_site):
+    # A few hundred bytes that unpack to 64 MB: each layer is taken off a piece at a time.
+    session = _session()
+    tracemalloc.start()
+    try:
+        with bounded_bodies(session):
+            response = session.get(packed_site + "/twice", timeout=5)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(response.content) == MEGABYTE and response.wafmap_truncated is True
+    assert peak < 16 * MEGABYTE
+
+
+def test_one_piece_of_a_compressed_body_never_unpacks_to_more_than_a_piece():
+    bomb = gzip.compress(gzip.compress(b"\0" * (64 * MEGABYTE), 9), 9)
+    pieces = body_limit._unpacked(body_limit._unpacked(iter([bomb]), "gzip", 4096), "gzip", 4096)
+    assert all(len(piece) <= 4096 for piece, _ in zip(pieces, range(200)))
+    pieces.close()
+
+
+def test_a_body_compressed_too_many_times_over_is_not_read(packed_site):
+    session = _session()
+    with bounded_bodies(session), pytest.raises(requests.exceptions.ContentDecodingError):
+        session.get(packed_site + "/sixtimes", timeout=5)
+
+
+def test_a_body_that_is_not_the_gzip_it_says_it_is_fails_as_before(packed_site):
+    session = _session()
+    with bounded_bodies(session), pytest.raises(requests.exceptions.ContentDecodingError):
+        session.get(packed_site + "/notgzip", timeout=5)
+
+
+@needs_read1
+def test_a_compressed_body_that_never_unpacks_to_anything_is_cut_at_the_timeout(packed_site):
+    # Bytes keep arriving, so the timeout never ends the read, and none of them is page text.
+    session = _session()
+    with bounded_bodies(session):
+        start = time.monotonic()
+        response = session.get(packed_site + "/blocks", timeout=0.4)
+        took = time.monotonic() - start
+    assert took < 1.5  # the whole body takes 3 s
+    assert response.status_code == 200 and response.content == b""
+    assert response.wafmap_slow is True and response.wafmap_truncated is True
+
+
+@needs_read1
+def test_a_body_that_stops_arriving_is_a_timeout(packed_site):
+    session = _session()
+    with bounded_bodies(session), pytest.raises(requests.exceptions.Timeout):
+        session.get(packed_site + "/stall", timeout=0.3)
+
+
+# ---- the body as text ----------------------------------------------------------------------------
+
+class _Page:
+    def __init__(self, content, encoding):
+        self.content, self.encoding = content, encoding
+
+    @property
+    def text(self):
+        return str(self.content, self.encoding, errors="replace")
+
+
+@pytest.mark.parametrize("encoding", ["undefined", "idna", "no-such-charset"])
+def test_a_character_set_that_is_not_a_text_encoding_is_read_as_utf8(encoding):
+    assert body_limit.text(_Page("Accès refusé".encode(), encoding)) == "Accès refusé"
+
+
+def test_a_character_set_that_gives_half_a_character_does_not_reach_the_output():
+    # unicode_escape turns the six characters \ud800 into an unpaired surrogate, which no file takes.
+    text = body_limit.text(_Page(b"Access denied. Incident \\ud800 id", "unicode_escape"))
+    assert text == "Access denied. Incident \ufffd id"
+    text.encode("utf-8")
+    assert body_limit.clean_text("plain") == "plain"

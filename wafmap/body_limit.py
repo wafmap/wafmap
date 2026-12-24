@@ -6,7 +6,10 @@ A verdict needs the status, the headers and the start of the body (block pages a
 errors are matched in text near the top). The HTTP library, left alone, reads every body to its
 end, so a site that answers with a very large or endless body would cost the run its memory and
 its time. bounded_bodies() stops reading at MAX_READ_BYTES, counted after decompression, so a
-small compressed body that unpacks to a huge one is cut as well.
+small compressed body that unpacks to a huge one is cut as well. A gzip or deflate body is unpacked
+here, a piece at a time, and not by the HTTP library: its older versions unpack a body compressed
+twice all at once, and its newer ones keep reading a compressed body that never unpacks to
+anything without handing back control, so neither limit would hold.
 
 A body can also be slow instead of large: a site that sends a byte every few seconds never trips
 the timeout, which only counts the wait for the next byte. So a body is given as long as the
@@ -21,7 +24,9 @@ body to the end before it goes on, also with stream=True, so that body is always
 
 This module prints nothing.
 """
+import re
 import time
+import zlib
 from contextlib import contextmanager
 from typing import Iterator, Optional
 
@@ -30,6 +35,26 @@ import urllib3
 
 MAX_READ_BYTES = 1024 * 1024
 _CHUNK = 16 * 1024
+_SURROGATE = re.compile("[\ud800-\udfff]")
+_UNPACKED_HERE = {"gzip", "x-gzip", "deflate"}
+MAX_CODINGS = 5  # how many times over a body may be compressed
+
+
+def clean_text(value: str) -> str:
+    """`value` with each unpaired surrogate replaced by U+FFFD. A site can name a character set
+    that decodes to one (`unicode_escape`, `utf-7`), and no terminal or file can take it."""
+    return _SURROGATE.sub("\ufffd", value) if _SURROGATE.search(value) else value
+
+
+def text(response) -> str:
+    """The response's body as text, whatever character set the site names. One that isn't a text
+    encoding (`undefined`, `idna`) raises on decoding: the body is then read as UTF-8, with what
+    doesn't fit replaced, instead of the run ending on it."""
+    try:
+        value = response.text or ""
+    except (LookupError, ValueError):  # UnicodeError is a ValueError
+        value = (response.content or b"").decode("utf-8", "replace")
+    return clean_text(value)
 
 
 def body_seconds(timeout) -> Optional[float]:
@@ -42,36 +67,101 @@ def body_seconds(timeout) -> Optional[float]:
     return float(timeout)
 
 
+def _codings(response) -> list:
+    """The body's Content-Encoding codings, in the order they were applied."""
+    value = str((getattr(response, "headers", None) or {}).get("Content-Encoding") or "")
+    return [c for c in (part.strip().lower() for part in value.split(",")) if c and c != "identity"]
+
+
+def _unpacked(pieces: Iterator[bytes], coding: str, size: int) -> Iterator[bytes]:
+    """`pieces` with one gzip or deflate layer taken off, at most `size` bytes at a time, so a
+    small piece that unpacks to a very large one is never held whole. A piece that unpacks to
+    nothing comes out as an empty one: the reader gets control back and can stop for time."""
+    gzip = coding != "deflate"
+
+    def fresh(raw_deflate: bool = False):
+        return zlib.decompressobj(-zlib.MAX_WBITS if raw_deflate else zlib.MAX_WBITS + (16 if gzip else 0))
+
+    unpack, started, members = fresh(), False, 0
+    for data in pieces:
+        produced = False
+        while True:
+            if unpack.eof:  # gzip members can follow one another; anything else after the end is dropped
+                if not data or not gzip:
+                    break
+                unpack, members = fresh(), members + 1
+            try:
+                out = unpack.decompress(data, size)
+            except zlib.error as exc:
+                if not gzip and not started:  # deflate sent without its zlib header, as some servers do
+                    unpack, started = fresh(raw_deflate=True), True
+                    continue
+                if members:  # what follows a complete gzip member isn't another one: dropped
+                    return
+                raise requests.exceptions.ContentDecodingError(exc) from exc
+            started = True
+            data = unpack.unused_data if unpack.eof else unpack.unconsumed_tail
+            if out:  # and asked again, also with nothing new to give: more can be waiting inside
+                produced = True
+                yield out
+            elif not unpack.eof:
+                break  # everything given was taken in: more is needed
+        if not produced:
+            yield b""
+
+
 def arriving(response, size: int = _CHUNK) -> Iterator[bytes]:
     """The response's body, decompressed, in pieces of at most `size` bytes as they arrive: a
-    piece is returned as soon as there is one, without waiting for `size` bytes. Errors are the
-    ones response.iter_content() raises. Stopping before the end closes the connection, which has
+    piece is returned as soon as there is one, without waiting for `size` bytes, and is empty
+    when compressed bytes arrived that unpack to nothing yet. Errors are the ones
+    response.iter_content() raises. Stopping before the end closes the connection, which has
     the rest of the body on it; close() the generator to do that at once. Falls back to
     iter_content(), which waits for full pieces, when the HTTP library can't do this."""
     raw = getattr(response, "raw", None)
     read1 = getattr(raw, "read1", None)
-    if not callable(read1) or getattr(response, "_content_consumed", False):
+    if getattr(response, "_content_consumed", False):
         yield from response.iter_content(size)
         return
-    ended = False
-    try:
+    codings = _codings(response)
+    here = bool(codings) and all(c in _UNPACKED_HERE for c in codings) and isinstance(raw, urllib3.response.HTTPResponse)
+    if not here and not callable(read1):
+        yield from response.iter_content(size)
+        return
+    if here and len(codings) > MAX_CODINGS:
+        response._content_consumed = True
+        raw.close()
+        raise requests.exceptions.ContentDecodingError(f"the body is compressed {len(codings)} times over")
+    state = {"ended": False}
+
+    def as_sent() -> Iterator[bytes]:
+        """The body's bytes as the site sent them, or unpacked by the HTTP library."""
         while True:
-            piece = read1(size, decode_content=True)
+            if callable(read1):
+                piece = read1(size, decode_content=not here)
+            else:  # an HTTP library without read1: full pieces, so only the size limit applies
+                piece = raw.read(size, decode_content=False)
             if not piece:
-                ended = True
-                break
+                state["ended"] = True
+                return
             yield piece
+
+    pieces = as_sent()
+    if here:
+        for coding in reversed(codings):  # the last one applied comes off first
+            pieces = _unpacked(pieces, coding, size)
+    try:
+        yield from pieces
     except urllib3.exceptions.ProtocolError as exc:
         raise requests.exceptions.ChunkedEncodingError(exc) from exc
     except urllib3.exceptions.DecodeError as exc:
         raise requests.exceptions.ContentDecodingError(exc) from exc
-    except urllib3.exceptions.ReadTimeoutError as exc:
-        raise requests.exceptions.ConnectionError(exc) from exc
+    except urllib3.exceptions.ReadTimeoutError as exc:  # the body stopped arriving: a timeout
+        raise requests.exceptions.ReadTimeout(exc) from exc
     except urllib3.exceptions.SSLError as exc:
         raise requests.exceptions.SSLError(exc) from exc
     finally:
         response._content_consumed = True
-        if not ended:
+        if not state["ended"]:
             raw.close()
 
 
