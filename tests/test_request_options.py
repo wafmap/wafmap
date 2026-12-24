@@ -371,3 +371,87 @@ def test_cli_still_takes_an_ordinary_or_random_user_agent(site):
     for user_agent in ("Mozilla/5.0 (caf\u00e9)", "random"):
         assert CliRunner().invoke(_cli(), ["discover", url, "-u", user_agent]).exit_code == 0
     assert len(seen) == 2 and seen[0]["headers"]["User-Agent"] == "Mozilla/5.0 (caf\u00e9)"
+
+
+def _echoes(secret):
+    """One secret in the forms a site may send it back in."""
+    import base64
+    import html
+    import urllib.parse
+    quoted = urllib.parse.quote(secret, safe="")
+    return {"as given": secret, "percent-encoded": quoted, "percent-encoded, small hex": quoted.lower(),
+            "form-encoded": urllib.parse.quote_plus(secret), "decoded": urllib.parse.unquote(secret),
+            "HTML-escaped": html.escape(secret), "JSON-escaped": json.dumps(secret)[1:-1],
+            "base64": base64.b64encode(secret.encode()).decode(),
+            "base64, URL alphabet": base64.urlsafe_b64encode(secret.encode()).decode(),
+            "capitals": secret.upper()}
+
+
+@pytest.mark.parametrize("secret", ['s3cr3t/Cookie+Value==', 'tok_live_A1b2C3d4E5&f6"G7', "eyJpdiI6IkFCQ0RFRkdISUpLTE1OT1A%3D%3D"])
+def test_a_secret_the_site_sends_back_in_another_form_is_not_shown(secret):
+    for option in ({"cookie": f"session={secret}"}, {"headers": [f"X-Api-Key: {secret}"]}):
+        private = build(**option).private("https://example.com/")
+        for form, echoed in _echoes(secret).items():
+            shown = private.clean({"body_text": f"Blocked. You sent {echoed}.", "final_url": f"https://example.com/?sid={echoed}"})
+            assert shown["body_text"] == "Blocked. You sent (not shown).", form
+            assert shown["final_url"] == "https://example.com/?sid=(not shown)", form
+
+
+def test_part_of_a_secret_and_a_short_value_are_left_alone():
+    private = build(cookie="session=s3cr3t/Cookie+Value==; theme=dark").private("https://example.com/")
+    assert private.clean("s3cr3t/Cooki, dark, ZGFyaw==") == "s3cr3t/Cooki, dark, ZGFyaw=="
+
+
+def test_the_basic_credentials_made_of_a_url_password_are_not_shown():
+    import base64
+    for url, pair in (("http://user:Pa55w0rd!long@host.test/", "user:Pa55w0rd!long"),
+                      ("http://user:p%40ssw0rd-long@host.test/", "user:p@ssw0rd-long")):
+        basic = base64.b64encode(pair.encode()).decode()
+        shown = build().private(url).clean(f"Your headers: Authorization=Basic {basic}; password {pair.partition(':')[2]}; {url}")
+        assert shown == "Your headers: Authorization=Basic (not shown); password (not shown); http://host.test/"
+
+
+@pytest.mark.parametrize("url", ["http://sk_live_51Habcdefghijklmnop:@host.test/x", "http://sk_live_51Habcdefghijklmnop@host.test/x"])
+def test_a_token_written_as_the_user_name_is_not_shown(url):
+    import base64
+    private = build().private(url)
+    basic = base64.b64encode(b"sk_live_51Habcdefghijklmnop:").decode()
+    assert private.clean({"target": url, "body_text": f"key sk_live_51Habcdefghijklmnop, Basic {basic}"}) == {
+        "target": "http://host.test/x", "body_text": "key (not shown), Basic (not shown)"}
+
+
+def test_a_short_user_name_without_a_password_is_only_a_name():
+    assert build().private("https://admin@example.com/").clean("https://admin@example.com/ admin") == "https://admin@example.com/ admin"
+    assert not build().private("https://admin:@example.com/")
+
+
+def test_a_header_whose_name_is_not_a_credentials_keeps_its_value():
+    # The rule goes by the header's name: what it is called decides whether its value is private.
+    private = build(["X-Origin-Verify: 0riginSharedSecret-777777", "X-Session-Id: 0riginSharedSecret-888888"]).private("https://example.com/")
+    assert private.clean("0riginSharedSecret-777777 0riginSharedSecret-888888") == "0riginSharedSecret-777777 (not shown)"
+
+
+def test_a_mistyped_header_line_is_not_repeated_in_the_error():
+    with pytest.raises(RequestOptionError) as refused:
+        build("Authorization Bearer TopSecretBearer123")
+    assert str(refused.value) == 'Write each extra header as "Name: value" (the line starting "Authorization" has no colon).'
+    with pytest.raises(RequestOptionError) as refused:
+        build("X-Api-Key=TopSecretKey1234567")
+    assert "TopSecret" not in str(refused.value) and 'starting "X-Api-Key"' in str(refused.value)
+    with pytest.raises(RequestOptionError, match=r'^Write each extra header as "Name: value"\.$'):
+        build(": value")
+
+
+@pytest.mark.parametrize("url, shown", [
+    ("http://user:p@ss@host.test/x?e=a@b", "http://host.test/x?e=a@b"), ("user:pw@host.test/path", "host.test/path"),
+    ("https://host.test/p@th", "https://host.test/p@th"), ("host.test/p@th?x=1", "host.test/p@th?x=1"),
+    ("HTTP://U:P@[::1]:80/", "HTTP://[::1]:80/"), ("", "")])
+def test_a_url_is_written_without_the_credentials_in_it(url, shown):
+    from wafmap.request_options import without_userinfo
+    assert without_userinfo(url) == shown
+
+
+def test_an_address_that_cannot_be_read_is_named_without_its_password():
+    for exc in (requests.exceptions.InvalidURL("bad"), ValueError("bad")):
+        said = describe_request_error(exc, "http://user:Secretpw123@[::1/", 5)
+        assert said == "http://[::1/ is not a valid URL or hostname."

@@ -33,7 +33,8 @@ from .discovery import (
     split_by_confidence,
 )
 from .rate_limiter import MAX_RPS, MAX_RUNTIME_SECONDS, RATE_LIMIT_USER_AGENT, test_rate_limiter
-from .request_options import RequestOptionError, RequestOptions, build as build_request_options, check_user_agent
+from .request_options import (RequestOptionError, RequestOptions, build as build_request_options, check_user_agent,
+                              without_userinfo)
 from .report import client_ja4, json_document, now_timestamp, render_html_report
 from . import signature_tests as sigtest
 from . import evasion
@@ -2109,7 +2110,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
                     job.state, job.error = "failed", body.get("error")
                     label = "Signature test" if command == "test" else "Rate-limit test"
                     log_problem("error" if status >= 500 else "warning",
-                                f"{label} of {payload.get('url', '?')} failed: {job.error}")
+                                f"{label} of {without_userinfo(str(payload.get('url', '?')))} failed: {job.error}")
                 elif job.stop_requested.is_set():
                     if job.abandoned:
                         _say_the_page_left(body)

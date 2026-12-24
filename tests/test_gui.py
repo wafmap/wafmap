@@ -1221,3 +1221,23 @@ def test_gui_page_counts_and_response_cells_say_what_the_rows_say():
     # Rate limits: a run with no response to its burst names no rate.
     assert "} else if (!s.responses_received) {" in page
     assert 's.all_failed || !s.responses_received ? "Nothing measured"' in page
+
+
+def test_gui_terminal_line_for_a_failed_run_leaves_out_the_url_password(monkeypatch, capsys):
+    def fails(payload, **kwargs):
+        return {"command": "test", "error": "The normal request failed.", "results": []}
+
+    monkeypatch.setattr(gui, "run_signature_test", fails)
+    client = create_app().test_client()
+    for typed in ("http://user:Secretpw123@example.com/", "user:Secretpw123@example.com"):
+        job = client.post("/api/jobs", json={"command": "test", "url": typed, "confirmed": True}).get_json()
+        assert _wait(client, job["id"])["state"] == "failed"
+    err = capsys.readouterr().err
+    assert err.count("Signature test of ") == 2 and "example.com" in err and "Secretpw123" not in err
+
+
+def test_gui_mistyped_header_is_not_echoed_to_the_page_or_the_terminal(capsys):
+    client = create_app().test_client()
+    answer = client.post("/api/discover", json={"url": "example.com", "headers": "Authorization Bearer TopSecretBearer123"})
+    assert answer.status_code == 400
+    assert "TopSecretBearer123" not in answer.get_data(as_text=True) + capsys.readouterr().err

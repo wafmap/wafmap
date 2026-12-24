@@ -8,14 +8,18 @@ sent to the site that was named, on its own port: its host, or the same name wit
 else goes without them.
 
 A site can send a secret back: a sliding session re-sets its cookie on every response, a debug page
-echoes the request. Private (below) takes those values, and a password written into the target URL,
-out of a result before it is printed or saved."""
+echoes the request. Private (below) takes those values, and a user name and password written into
+the target URL, out of a result before it is printed or saved, also when the site sends them back
+in another form (percent-encoded or decoded, HTML- or JSON-escaped, base64, another letter case)."""
+import base64
 import dataclasses
+import html
+import json
 import os
 import re
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Union
-from urllib.parse import urlsplit, urlunsplit
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set, Union
+from urllib.parse import quote, quote_plus, unquote, urlsplit, urlunsplit
 
 from requests.utils import requote_uri
 
@@ -78,6 +82,37 @@ class RequestOptions:
         return Private(self, url)
 
 
+def _base64_forms(text: str) -> Set[str]:
+    """The text as base64, the ways it is commonly written."""
+    forms: Set[str] = set()
+    for encoding in ("utf-8", "latin-1"):  # header lines travel as Latin-1
+        try:
+            raw = text.encode(encoding)
+        except UnicodeEncodeError:
+            continue
+        for encoded in (base64.b64encode(raw), base64.urlsafe_b64encode(raw)):
+            forms |= {encoded.decode("ascii"), encoded.decode("ascii").rstrip("=")}
+    return forms
+
+
+def _echoed_forms(value: str) -> Set[str]:
+    """A secret as it was given and as a site may send it back: percent-encoded or decoded, HTML- or
+    JSON-escaped, or as base64. Letter case is ignored when these are looked for (Private._text)."""
+    forms: Set[str] = set()
+    for text in {value, unquote(value)}:
+        encoded = {quote(text, safe=""), quote(text), quote_plus(text)}
+        forms |= {text, html.escape(text), html.escape(text, quote=False),
+                  json.dumps(text)[1:-1], json.dumps(text, ensure_ascii=False)[1:-1]}
+        forms |= encoded | _base64_forms(text)
+    return forms
+
+
+def without_userinfo(url: str) -> str:
+    """The URL without a user name and password written into it (http://user:password@host/, or the
+    same typed without its scheme), for a message or a log line."""
+    return re.sub(r"^((?:[A-Za-z][A-Za-z0-9+.-]*://)?)[^/?#\s]*@", r"\1", url)
+
+
 class Private:
     """
     What a run must not print or save: the cookie values given, the values of extra headers that
@@ -85,8 +120,12 @@ class Private:
     written into the target URL (http://user:password@host/).
 
     clean() returns a copy of a result (text, dict, list, dataclass) without them. A value of
-    PRIVATE_MIN_CHARS or more is replaced wherever it appears; a shorter cookie value only in a
-    Set-Cookie header that sets that cookie. The URL's "user:password@" is removed, as for a proxy.
+    PRIVATE_MIN_CHARS or more is replaced wherever it appears, as it was given and in the forms a
+    site may send it back in (_echoed_forms), whatever the letter case; a shorter cookie value only
+    in a Set-Cookie header that sets that cookie. The URL's "user:password@" is removed, as for a
+    proxy; so is a user name of PRIVATE_MIN_CHARS or more given without a password ("token@"), which
+    is then the credential and is replaced like a password. The Basic credentials the HTTP client
+    makes of them are replaced too.
     """
 
     def __init__(self, options: "RequestOptions", url: str = ""):
@@ -97,15 +136,27 @@ class Private:
         self._userinfo: List[str] = []
         try:
             parts = urlsplit(url or "")
-            password = parts.password
+            username, password = parts.username, parts.password
         except ValueError:
-            parts, password = None, None
-        if password:
+            parts, username, password = None, None, None
+        forms: Set[str] = set()
+        # With no password a long user name is the credential (http://TOKEN@host/, http://KEY:@host/);
+        # a short one ("admin@") is only a name and stays.
+        credential = password or (username if len(username or "") >= PRIVATE_MIN_CHARS else None)
+        if credential:
             raw = parts.netloc.rpartition("@")[0]
             # As typed, and as the HTTP client rewrites it (it re-quotes the URL it reports back).
             self._userinfo = sorted({raw + "@", requote_uri(raw) + "@"}, key=len, reverse=True)
-            values.append(password)
-        self._values = sorted({v for v in values if len(v) >= PRIVATE_MIN_CHARS}, key=len, reverse=True)
+            values.append(credential)
+            # What the HTTP client sends for them: "Authorization: Basic base64(user:password)".
+            forms |= _base64_forms(f"{unquote(username or '')}:{unquote(password or '')}")
+        for value in values:
+            if len(value) >= PRIVATE_MIN_CHARS:
+                forms |= _echoed_forms(value)
+        # Longest first, so a form that contains another is replaced whole.
+        self._values = [(form, re.compile(re.escape(form), re.IGNORECASE))
+                        for form in sorted({f.lower() for f in forms if len(f) >= PRIVATE_MIN_CHARS},
+                                           key=lambda f: (-len(f), f))]
         self._set_cookie = [re.compile(rf"(^|[\s,;])({re.escape(name)})=[^;,\s]*") for name in options.cookies]
 
     def __bool__(self) -> bool:
@@ -117,8 +168,12 @@ class Private:
     def _text(self, text: str) -> str:
         for userinfo in self._userinfo:
             text = text.replace(userinfo, "")
-        for value in self._values:
-            text = text.replace(value, NOT_SHOWN)
+        if self._values:
+            lowered = text.lower()
+            for form, pattern in self._values:
+                if form in lowered:
+                    text = pattern.sub(lambda match: NOT_SHOWN, text)
+                    lowered = text.lower()
         return text
 
     def _cookie_header(self, value: Any) -> Any:
@@ -238,7 +293,10 @@ def parse_headers(headers: Union[None, str, Iterable[str]], user_agent_hint: str
         name, colon, value = line.partition(":")
         name, value = name.strip(), value.strip()
         if not colon or not name:
-            raise RequestOptionError(f'Write each extra header as "Name: value" (got "{line.strip()[:60]}").')
+            # Only the start of the line is repeated: what follows may be a credential.
+            start = re.match(r"[A-Za-z0-9-]{0,40}", line.strip()).group()
+            raise RequestOptionError('Write each extra header as "Name: value"'
+                                     + (f' (the line starting "{start}" has no colon).' if start else "."))
         if not _TOKEN.match(name) or len(name) > MAX_NAME:
             raise RequestOptionError(f'"{name[:60]}" is not a valid header name.')
         if len(value) > MAX_VALUE:

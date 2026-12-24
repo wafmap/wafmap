@@ -16,6 +16,7 @@ import requests
 import urllib3
 
 from wafmap import body_limit, plugin_schema, scope
+from wafmap.request_options import without_userinfo
 
 # What sending a request can raise: requests' own errors, and the ValueErrors the URL parser and the
 # HTTP client raise for an address they can't read. A redirect's Location is the site's own text, so
@@ -851,12 +852,12 @@ def describe_request_error(exc: BaseException, url: str = "", timeout: Optional[
         if _preparable(url):
             # The address named is one the HTTP client takes, so the one it redirects to is the problem.
             return f"{named} answered with a redirect wafmap can't follow: the address it gives isn't valid."
-        return f"{url or 'The target'} is not a valid URL or hostname."
+        return f"{without_userinfo(url) or 'The target'} is not a valid URL or hostname."
     if not isinstance(exc, requests.RequestException) and isinstance(exc, (ValueError, urllib3.exceptions.HTTPError)):
         # Raised by the URL parser or the HTTP client itself: the address named, or one the site
         # redirected to, can't be read.
         if not sendable(url):
-            return f"{url or 'The target'} is not a valid URL or hostname."
+            return f"{without_userinfo(url) or 'The target'} is not a valid URL or hostname."
         return f"{host} answered with a redirect wafmap can't follow: the address it gives isn't valid."
     if isinstance(exc, requests.exceptions.SSLError):
         if moved:
