@@ -506,7 +506,7 @@ def test_gui_job_can_be_stopped(monkeypatch):
 
     client.post(f"/api/jobs/{job['id']}/stop")
     view = _wait(client, job["id"])
-    assert view["state"] == "stopped"
+    assert view["state"] == "stopped" and view["abandoned"] is False
     assert view["result"]["stopped"].startswith("Stopped by you")
 
 
@@ -1040,6 +1040,8 @@ def test_gui_token_check_answers_401_for_a_token_that_is_not_ascii():
     ({"url": "http://a..b.invalid/"}, "is not a valid URL or host name"),
     ({"url": "example.com", "user_agent": 5}, "The User-Agent must be text."),
     ({"url": "example.com", "headers": "X-Note: snow☃man"}, "can't carry"),
+    ({"url": "example.com", "user_agent": "Mozilla/5.0 snow☃man"}, "The User-Agent has a character HTTP headers can't carry"),
+    ({"url": "example.com", "user_agent": "Mozilla/5.0\r\nX-Other: 1"}, "The User-Agent has a control character"),
 ])
 def test_gui_refuses_what_it_cannot_send(monkeypatch, payload, message):
     monkeypatch.setattr("wafmap.gui.run_discover", lambda payload: pytest.fail("a request was about to be sent"))
@@ -1112,3 +1114,110 @@ def test_gui_run_again_repeats_what_was_run():
     for setup in ("const body = {\n        url: site, delay:", "const body = { url: site, method:"):
         start = page.index(setup)
         assert "reqOpts()" not in page[start:page.index("askConfirm(", start)]
+
+
+def test_gui_user_agent_is_checked_before_a_run_starts(monkeypatch):
+    monkeypatch.setattr(gui, "run_signature_test", lambda *a, **k: pytest.fail("a request was about to be sent"))
+    monkeypatch.setattr(gui, "run_rate_limit", lambda *a, **k: pytest.fail("a request was about to be sent"))
+    client = create_app().test_client()
+
+    refused = client.post("/api/jobs", json={"command": "test", "url": "example.com", "confirmed": True,
+                                             "user_agent": "Mozilla/5.0 snow☃man"})
+    assert refused.status_code == 400 and "The User-Agent has a character HTTP headers can't carry" in refused.get_json()["error"]
+    # "random" and an empty value are still for the run to work out.
+    for agent in ("random", "", None):
+        gui.check_request("discover", {"url": "example.com", "user_agent": agent})  # no BadInput
+
+
+def test_gui_stop_on_rate_limiting_says_where_the_delay_field_is(monkeypatch):
+    engine_note = "Stopped early: 3 responses in a row were HTTP 429. Sent 3 of 4 payloads. " + gui.sigtest.RATE_LIMIT_HINT
+    monkeypatch.setattr(gui, "_select_plugins", lambda payload: ([], 0))
+    monkeypatch.setattr(gui.sigtest, "run_signature_test", lambda *a, **k: {
+        "baseline": {"status_code": 200, "blocked": False, "error": None}, "rows": [], "planned": 4,
+        "stopped": engine_note, "waits": 0, "waited_seconds": 0.0, "delay": 0.0, "placements": ["query"],
+        "skipped_placements": []})
+
+    note = gui.run_signature_test({"url": "example.com"})["stopped"]
+
+    assert note.startswith("Stopped early: 3 responses in a row were HTTP 429. Sent 3 of 4 payloads. ")
+    assert note.endswith('Choose "Change set-up" and set a Delay under "More options: delay between payloads" '
+                         "to stay under the site's rate limit.")
+    assert "Request options" not in note
+    # The note uses the page's own words for the button, the section and the field.
+    page = gui.page_html()
+    assert ">Change set-up</button>" in page and "<summary>More options: delay between payloads</summary>" in page
+    assert '<label for="test-delay">Delay (s)</label>' in page
+    options = page[page.index('<dialog id="options"'):]
+    assert "Delay" not in options[:options.index("</dialog>")]
+
+
+def test_gui_run_stopped_because_the_page_left_does_not_say_stopped_by_you(monkeypatch):
+    monkeypatch.setattr(gui, "ABANDONED_AFTER", 0.1)
+    returned = threading.Event()
+
+    def fake(payload, on_progress=None, should_stop=None, on_wait=None, on_planned=None):
+        while not should_stop():
+            time.sleep(0.01)
+        returned.set()
+        # The engine has one stop rule and one sentence for it, whoever asked for the stop.
+        return {"command": "test", "error": None, "stopped": "Stopped by you: sent 2 of 19 payloads.", "results": [],
+                "evasion": {"stopped": "Stopped by you: sent 1 of 9 variants.", "rows": []}}
+
+    monkeypatch.setattr(gui, "run_signature_test", fake)
+    client = create_app().test_client()
+    job = client.post("/api/jobs", json={"command": "test", "url": "example.com", "confirmed": True}).get_json()
+    assert job["abandoned"] is False
+
+    assert returned.wait(2)  # Nobody asked for progress, so wafmap stopped the run.
+    view = _wait(client, job["id"])
+    assert view["state"] == "stopped" and view["abandoned"] is True
+    left = "Stopped because the page stopped asking for progress (closed, or asleep in the background)"
+    assert view["result"]["stopped"] == left + ": sent 2 of 19 payloads."
+    assert view["result"]["evasion"]["stopped"] == left + ": sent 1 of 9 variants."
+    # The rate-limit view words it in the page, from the same sentence and the job's "abandoned".
+    page = gui.page_html()
+    assert 'const PAGE_LEFT = "' + left + '";' in page
+    assert '(left ? PAGE_LEFT : "Stopped by you")' in page and "render(data, run)" in page
+
+
+def test_gui_host_on_another_loopback_address_answers_requests_addressed_to_it(monkeypatch, capsys):
+    seen = _capture_app(monkeypatch)
+    gui.main(["--host", "127.0.0.2", "--no-browser", "--no-token"])
+    assert "running at http://127.0.0.2:8000" in capsys.readouterr().out
+
+    client = seen["app"].test_client()
+    assert client.get("/api/health", headers={"Host": "127.0.0.2:8000"}).status_code == 200
+    # Only that address is added: another loopback address or any host name is still refused.
+    for host in ("127.0.0.3:8000", "attacker.example:8000", "127.0.0.2.attacker.example:8000"):
+        assert client.get("/api/health", headers={"Host": host}).status_code == 403
+    foreign = client.get("/api/health", headers={"Host": "127.0.0.2:8000", "Origin": "https://attacker.example"})
+    assert foreign.status_code == 403
+    # Without --host 127.0.0.2 that address is not one this UI answers to.
+    assert create_app().test_client().get("/api/health", headers={"Host": "127.0.0.2:8000"}).status_code == 403
+
+    assert gui.own_loopback_address("127.0.0.2") == "127.0.0.2"
+    for other in ("127.0.0.1", "::1", "localhost", "0.0.0.0", "192.168.1.20", "example.com"):
+        assert gui.own_loopback_address(other) is None
+
+
+def test_gui_page_repeats_a_failed_discover_as_it_was_asked_for():
+    page = gui.page_html()
+    # A failed run leaves no result, so Try again goes by what that run asked for, never by an older result.
+    assert "if (!lastResult.discover) return runDiscover(askedProbe);" in page
+    assert "askedProbe = !!probe;" in page
+    failed = page[page.index("} catch (err) {", page.index("async function runDiscover(")):]
+    failed = failed[:failed.index('part("discover", "fail")')]
+    assert "delete lastResult.discover;" in failed and 'qs("#site-note").textContent = "";' in failed
+
+
+def test_gui_page_counts_and_response_cells_say_what_the_rows_say():
+    page = gui.page_html()
+    # Response column: "HTTP" only in front of a status number, in both tables.
+    assert page.count('"HTTP " + r.http_code') == 1 and "/^[1-9][0-9]{2}$/.test(String(r.http_code" in page
+    assert "responseCell(r, true)" in page and "responseCell(r, r.result == null)" in page
+    # Evasion: a dropped variant is not counted as held, and the bar counts it with "no answer".
+    assert "|| r.dropped)" not in page
+    assert "(s.errors || 0) + (s.rate_limited || 0) + (s.dropped || 0)" in page
+    # Rate limits: a run with no response to its burst names no rate.
+    assert "} else if (!s.responses_received) {" in page
+    assert 's.all_failed || !s.responses_received ? "Nothing measured"' in page

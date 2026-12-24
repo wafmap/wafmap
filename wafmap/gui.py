@@ -33,7 +33,7 @@ from .discovery import (
     split_by_confidence,
 )
 from .rate_limiter import MAX_RPS, MAX_RUNTIME_SECONDS, RATE_LIMIT_USER_AGENT, test_rate_limiter
-from .request_options import RequestOptionError, RequestOptions, build as build_request_options
+from .request_options import RequestOptionError, RequestOptions, build as build_request_options, check_user_agent
 from .report import client_ja4, json_document, now_timestamp, render_html_report
 from . import signature_tests as sigtest
 from . import evasion
@@ -617,6 +617,7 @@ HTML_PAGE = r"""<!doctype html>
     const running = {};     // check name -> id of its background run
     const lastResult = {};  // check name -> the result on screen, for the save buttons
     const lastAsk = {};     // check name -> what the confirm step showed, for Run again
+    let askedProbe = false; // whether the Discover run started last asked for the test request
     const CHECKS = ["discover", "test", "rate"];
 
     function part(name, which) {
@@ -661,6 +662,7 @@ HTML_PAGE = r"""<!doctype html>
           navState(n);
         });
         part("test", "setup"); part("rate", "setup");
+        askedProbe = false;
         site = next;
         qs("#site-name").textContent = site;
         qs("#site-note").textContent = "";
@@ -724,8 +726,12 @@ HTML_PAGE = r"""<!doctype html>
       if (setup) { part(setup.dataset.setup, "setup"); return go(setup.dataset.setup); }
       const again = t.closest("[data-again]");
       if (again) {
-        // Repeat what was run: the test request goes again only if the last run really sent it.
-        if (again.dataset.again === "discover") return runDiscover((lastResult.discover?.waf_test || {}).probe_sent === true);
+        // Repeat what was run: the test request goes again only if the last run really sent it. A run
+        // that failed leaves no result, so it is repeated as it was asked for.
+        if (again.dataset.again === "discover") {
+          if (!lastResult.discover) return runDiscover(askedProbe);
+          return runDiscover((lastResult.discover?.waf_test || {}).probe_sent === true);
+        }
         return lastAsk[again.dataset.again] && askConfirm(lastAsk[again.dataset.again]);
       }
       const button = t.closest("[data-save]");
@@ -805,7 +811,7 @@ HTML_PAGE = r"""<!doctype html>
         const data = run.result;
         lastResult[name] = data;
         navState(name, job.state(data));
-        showResult(name, render(data), run.state === "stopped"
+        showResult(name, render(data, run), run.state === "stopped"
           ? "Stopped after " + secs() + " s. Showing what came back before the stop."
           : cap(label) + " finished in " + secs() + " s.");
       } catch (err) {
@@ -841,6 +847,7 @@ HTML_PAGE = r"""<!doctype html>
       if (active.discover || !site) return;
       const mine = active.discover = {};
       const stale = () => active.discover !== mine;
+      askedProbe = !!probe;
       qs("#discover-progress-title").textContent = (probe ? "Sending one test request to " : "Looking at ") + site;
       part("discover", "progress");
       navState("discover", "Looking");
@@ -858,6 +865,9 @@ HTML_PAGE = r"""<!doctype html>
         showResult("discover", renderDiscover(data), "Discover finished in " + (t < 0.1 ? "under 0.1" : t.toFixed(1)) + " s.");
       } catch (err) {
         if (stale()) return;
+        // Nothing came back: what an earlier run found is no longer what the site shows.
+        delete lastResult.discover;
+        qs("#site-note").textContent = "";
         setStatus("#discover-status", "Discover failed: " + err.message, "fail");
         part("discover", "fail");
         navState("discover", "Could not look");
@@ -1002,6 +1012,14 @@ HTML_PAGE = r"""<!doctype html>
     const tally = (rows, through, held) => ({ through: rows.filter(through).length, held: rows.filter(held).length,
                                              other: rows.filter((r) => !through(r) && !held(r)).length });
 
+    // The Response cell: "HTTP 403", then the reason when it says more. A row with no response has a
+    // word where the status would be ("ERR"): its reason is shown, or else that word, without "HTTP".
+    function responseCell(r, withReason) {
+      const code = /^[1-9][0-9]{2}$/.test(String(r.http_code ?? "")) ? "HTTP " + r.http_code : "";
+      const why = withReason && r.reason && r.reason !== code ? r.reason : "";
+      return esc(code) + (why ? (code ? "<br>" : "") + esc(why) : code ? "" : esc(r.http_code || ""));
+    }
+
     function payloadTable(rows, placed) {
       const RANK = { PASSED: 0, BLOCKED: 1, RATE_LIMITED: 2, ERROR: 3 };
       const sorted = rows.map((r, i) => [r, i]).sort((a, b) => ((RANK[a[0].status] ?? 9) - (RANK[b[0].status] ?? 9)) || a[1] - b[1]).map(([r]) => r);
@@ -1009,13 +1027,11 @@ HTML_PAGE = r"""<!doctype html>
         sorted.map((r) => {
           const [cls, text] = STATUS[r.status] || ["error", r.status || "Error"];
           const app = r.reached_app ? ' <span class="is-through">reached the app</span>' : "";
-          const code = r.http_code ? "HTTP " + r.http_code : "";
-          const why = r.reason && r.reason !== code ? r.reason : "";  // only when it says more than the status
           return '<tr class="row-' + cls + '"><td class="c-result"><span class="tag ' + cls + '">' + text + "</span>" + app +
             '</td><td class="mono c-payload" title="' + esc(r.cwe) + '">' + esc(shown(r.payload_raw || r.payload_display)) +
             (r.cve ? String(r.cve).split(", ").map((c) => '<span class="cve">' + esc(c) + "</span>").join("") : "") +
             (placed ? '</td><td class="c-more">' + esc(placeName(r.placement)) : "") +
-            '</td><td class="muted c-resp">' + esc(code) + (why ? (code ? "<br>" : "") + esc(why) : "") + "</td></tr>";
+            '</td><td class="muted c-resp">' + responseCell(r, true) + "</td></tr>";
         }).join("") + "</tbody></table></div>";
     }
 
@@ -1094,7 +1110,9 @@ HTML_PAGE = r"""<!doctype html>
       if (ev.not_run) return intro + '<p class="note">Not run: ' + esc(ev.not_run) + "</p>";
       const s = ev.summary || {};
       const cls = { through: "k-through", defense: "k-defense" }[view.kind] || "is-unknown";
-      const other = (s.errors || 0) + (s.rate_limited || 0);
+      // A variant whose connection was dropped is only possibly held: it counts with the ones that got
+      // no clear answer, here and in each technique's row.
+      const other = (s.errors || 0) + (s.rate_limited || 0) + (s.dropped || 0);
       const sent = s.variants_sent || 0;
       const pct = (n) => (sent ? (n / sent) * 100 : 0);
       const notes = (view.resilience ? '<p class="sub" style="margin:0">' + esc(view.resilience) + (s.judged ? "" : "; too few variants to judge") + ".</p>" : "") +
@@ -1106,21 +1124,19 @@ HTML_PAGE = r"""<!doctype html>
       const table = (rows) => '<div class="table-wrap"><table class="cards"><thead><tr><th>Result</th><th>Category</th><th>Variant</th><th>Sent in</th><th>Sent as</th><th>Response</th></tr></thead><tbody>' +
         rows.sort((a, b) => ((RANK[a[0].result] ?? 1) - (RANK[b[0].result] ?? 1)) || a[1] - b[1]).map(([r, i]) => {
           const [tag, text] = r.dropped ? ["blocked", "Possibly held"] : WORD[r.result] || STATUS[r.status] || ["error", r.status || "Error"];
-          const code = r.http_code ? "HTTP " + r.http_code : "";
-          const why = r.result == null && r.reason && r.reason !== code ? r.reason : "";
           return '<tr class="row-' + tag + '"><td class="c-result"><span class="tag ' + tag + '">' + text + "</span>" +
             (r.reached_app ? ' <span class="is-through">reached the app</span>' : "") +
             '</td><td class="c-more">' + esc(catLabel(r.category)) + '<br><span class="muted">' + esc(r.id) + "</span>" +
             '</td><td class="c-more muted">' + esc(r.variant_id) +
             '</td><td class="c-more">' + esc((view.sent_in || [])[i] || placeName(r.placement)) +
             '</td><td class="mono c-payload">' + esc(shown(r.wire_value)) +
-            '</td><td class="muted c-resp">' + esc(code) + (why ? (code ? "<br>" : "") + esc(why) : "") + "</td></tr>";
+            '</td><td class="muted c-resp">' + responseCell(r, r.result == null) + "</td></tr>";
         }).join("") + "</tbody></table></div>";
       const about = Object.fromEntries((ev.techniques || []).map((t) => [t.name, t.description]));
       const techniques = [...new Set(indexed.map(([r]) => r.technique))].map((name) => {
         const rows = indexed.filter(([r]) => r.technique === name);
         return { name: catLabel(name), about: about[name] || "",
-                 c: tally(rows, ([r]) => r.result === "got_through", ([r]) => r.result === "held" || r.dropped), body: table(rows) };
+                 c: tally(rows, ([r]) => r.result === "got_through", ([r]) => r.result === "held"), body: table(rows) };
       });
       const facts = [["Controls", plural(s.controls || 0, "blocked payload")],
                      ["Variants", sent + " sent of " + (s.variants_planned || 0)],
@@ -1136,7 +1152,8 @@ HTML_PAGE = r"""<!doctype html>
           '<i style="width:' + pct(s.held || 0) + '%;background:var(--defense)"></i><i style="width:' + pct(s.got_through || 0) + '%;background:var(--through)"></i><i style="width:' + pct(other) + '%;background:var(--idle)"></i></div>' +
           '<div class="legend"><span><i class="swatch" style="background:var(--defense)"></i>Held <b>' + esc(s.held || 0) + "</b></span>" +
           '<span><i class="swatch" style="background:var(--through)"></i>Got through <b>' + esc(s.got_through || 0) + "</b></span>" +
-          '<span><i class="swatch" style="background:var(--idle)"></i>No answer or rate limited <b>' + esc(other) + "</b></span></div></div>" +
+          '<span><i class="swatch" style="background:var(--idle)"></i>No answer or rate limited <b>' + esc(other) + "</b>" +
+            (s.dropped ? " (" + esc(s.dropped) + " possibly held)" : "") + "</span></div></div>" +
         (techniques.length ? grouped(techniques, "held", "technique", "techniques") : '<p class="none">No variant was sent.</p>') +
         '<dl class="facts mono">' + facts.map(([k, v, more]) => "<dt>" + k + "</dt><dd>" + esc(v) + "</dd>" + (more || "")).join("") + "</dl>";
     }
@@ -1265,14 +1282,21 @@ HTML_PAGE = r"""<!doctype html>
       return "var(--idle)";
     }
 
-    function renderRate(data) {
+    function renderRate(data, run) {
       const s = data.summary || {};
+      // Stopped by the Stop button, or by wafmap because this page stopped asking for progress.
+      const left = (run || {}).abandoned;
       const total = s.total_requests || 0;
       const limitedBy = Object.entries(s.limited_by || {});
       const limitedKinds = limitedBy.map(([k]) => k);
       let headline, sub = "";
       if (s.all_failed) {
         headline = '<span class="is-unknown">Nothing measured.</span><span class="rest">All ' + esc(s.responses_received) + " requests failed or timed out.</span>";
+      } else if (!s.responses_received) {
+        // Stopped before the burst got an answer: no rate was tested, so none is named.
+        headline = '<span class="is-unknown">Nothing measured.</span><span class="rest">' + (s.requests_sent
+          ? "None of the " + plural(s.requests_sent, "request") + " sent after the first was answered before the run stopped."
+          : "The run stopped before any request was sent after the first.") + "</span>";
       } else if (s.rate_limit_detected) {
         const from = s.limited_from_request;
         headline = from
@@ -1284,7 +1308,7 @@ HTML_PAGE = r"""<!doctype html>
       } else if (s.below_target_rate) {
         headline = '<span class="k-through">No rate limiting at ' + esc(s.throughput_rps) + ' requests per second.</span><span class="rest">The ' + esc(s.rps) + " requests per second asked for were not reached, so this says nothing about that rate.</span>";
       } else if (s.stopped_by_user) {
-        headline = '<span class="k-through">No rate limiting at ' + esc(s.rps) + " requests per second in the " + Number(s.duration_seconds || 0).toFixed(1) + ' s before you stopped.</span><span class="rest">The full run might have shown more.</span>';
+        headline = '<span class="k-through">No rate limiting at ' + esc(s.rps) + " requests per second in the " + Number(s.duration_seconds || 0).toFixed(1) + " s before " + (left ? "the run was" : "you") + ' stopped.</span><span class="rest">The full run might have shown more.</span>';
       } else {
         headline = '<span class="k-through">No rate limiting at ' + esc(s.rps) + " requests per second over " + esc(s.window_seconds) + ' s.</span><span class="rest">A limit may still exist at a higher rate or over a longer time.</span>';
       }
@@ -1319,7 +1343,7 @@ HTML_PAGE = r"""<!doctype html>
         s.rate_limit_detected && s.limited_note ? s.limited_note : "",
         s.rate_note && !s.all_failed ? s.rate_note : "",
         s.errors_from_request && !s.all_failed ? "Requests started failing from request " + s.errors_from_request + ". The site may be dropping connections to limit you, or it is overloaded." : "",
-        s.stopped_by_user ? "Stopped by you: " + s.requests_sent + " of " + total + " requests were sent." : "",
+        s.stopped_by_user ? (left ? PAGE_LEFT : "Stopped by you") + ": " + s.requests_sent + " of " + total + " requests were sent." : "",
         s.stopped_after_rate_limiting ? "Stopped early: " + s.stop_after_consecutive_limited + " limited responses in a row, so " + s.requests_sent + " of " + total + " planned requests were sent." : "",
         s.stopped_at_time_limit ? "Stopped at the " + s.max_runtime_seconds + " s time limit: " + s.requests_sent + " of " + total + " requests were sent. Results cover the responses received before the stop." : "",
       ].filter(Boolean).map((t) => '<p class="note">' + esc(t) + "</p>").join("");
@@ -1334,11 +1358,12 @@ HTML_PAGE = r"""<!doctype html>
         '</div><div><h2>The run</h2><dl class="facts">' + facts + "</dl></div></div>";
     }
 
+    const PAGE_LEFT = "{{PAGE_LEFT}}";
     const RATE_JOB = { command: "rate-limit",
       progress: (run, title) => { title.textContent = "Sent " + run.done + " of " + plural(run.total, "request"); },
       state: (data) => {
         const s = data.summary || {};
-        return s.all_failed ? "Nothing measured" : s.rate_limit_detected
+        return s.all_failed || !s.responses_received ? "Nothing measured" : s.rate_limit_detected
           ? (s.limited_from_request ? "Limited from request " + s.limited_from_request : "Limiting detected") : "No limit seen";
       } };
 
@@ -1476,7 +1501,7 @@ def run_discover(payload: Dict[str, Any]) -> Dict[str, Any]:
 def page_html(assume_yes: bool = False) -> str:
     page = (HTML_PAGE.replace("{{GUI_USER_AGENT}}", GUI_USER_AGENT).replace("{{VERSION}}", __version__)
             .replace("{{WEBSITE_URL}}", WEBSITE_URL))
-    return page.replace("{{ASSUME_YES}}", "1" if assume_yes else "")
+    return page.replace("{{ASSUME_YES}}", "1" if assume_yes else "").replace("{{PAGE_LEFT}}", PAGE_LEFT)
 
 
 def request_options(command: str, payload: Dict[str, Any]) -> RequestOptions:
@@ -1502,6 +1527,11 @@ class BadInput(ValueError):
 
 
 MAX_TIMEOUT = 120
+# Where the page has the Delay field, in the page's own words: the signature test's set-up.
+DELAY_HINT = ('Choose "Change set-up" and set a Delay under "More options: delay between payloads" '
+              "to stay under the site's rate limit.")
+# What a result says, in place of "Stopped by you", when wafmap stopped the run itself (ABANDONED_AFTER).
+PAGE_LEFT = "Stopped because the page stopped asking for progress (closed, or asleep in the background)"
 ABANDONED_AFTER = 5.0      # Seconds without the page asking for progress before a run is stopped.
 KEEP_FINISHED_FOR = 600.0  # Seconds a finished run's result stays available.
 LOOPBACK_NAMES = {"localhost", "127.0.0.1", "::1"}
@@ -1608,6 +1638,10 @@ def check_request(command: str, payload: Dict[str, Any]) -> int:
     agent = payload.get("user_agent")
     if agent is not None and not isinstance(agent, str):
         raise BadInput("The User-Agent must be text.")
+    try:
+        check_user_agent(agent)  # a character HTTP can't carry is refused here, with the reason
+    except RequestOptionError as exc:
+        raise BadInput(str(exc)) from None
     request_options(command, payload)
     if command == "test" and payload.get("confirmed") is not True:
         raise BadInput("Confirm that you are authorised to send attack payloads to this site. Nothing was sent.")
@@ -1689,8 +1723,7 @@ def run_signature_test(payload: Dict[str, Any], on_progress=None, should_stop=No
         "summary": sigtest.summarize(run["rows"], run["planned"]),
         "baseline": {"status_code": baseline["status_code"], "blocked": baseline["blocked"],
                      "vendor": baseline.get("vendor")},
-        "stopped": (run["stopped"] or "").replace(
-            sigtest.RATE_LIMIT_HINT, "Set a Delay under Request options to stay under the site's rate limit.") or None,
+        "stopped": (run["stopped"] or "").replace(sigtest.RATE_LIMIT_HINT, DELAY_HINT) or None,
         "error": baseline["error"],
         "rate_limit_waits": {"count": run["waits"], "seconds": run["waited_seconds"]},
         "plugin_index_sequence": _plugin_index_sequence(),
@@ -1780,6 +1813,24 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def _say_the_page_left(result: Dict[str, Any]) -> None:
+    """Reword a signature result's "Stopped by you" notes (and its Evasion section's) for a run that
+    nobody stopped: wafmap ended it because the page no longer asked for progress."""
+    for part in (result, result.get("evasion")):
+        if isinstance(part, dict) and str(part.get("stopped") or "").startswith("Stopped by you"):
+            part["stopped"] = PAGE_LEFT + part["stopped"][len("Stopped by you"):]
+
+
+def own_loopback_address(host: str) -> Optional[str]:
+    """The loopback address --host names, written as a browser's Host header writes it, when it is
+    not one LOOPBACK_NAMES already has (127.0.0.2, say). None for anything else, a host name included."""
+    try:
+        address = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return None
+    return str(address) if address.is_loopback and str(address) not in LOOPBACK_NAMES else None
+
+
 class Job:
     """A signature or rate-limit run in the background, followed and stopped from the page."""
 
@@ -1795,18 +1846,21 @@ class Job:
         self.result: Optional[Dict[str, Any]] = None
         self.error: Optional[str] = None
         self.stop_requested = threading.Event()
+        self.abandoned = False  # True when wafmap stopped it because the page no longer asked for progress.
         self.last_seen = time.monotonic()
         self.finished: Optional[float] = None
 
     def should_stop(self) -> bool:
-        if time.monotonic() - self.last_seen > ABANDONED_AFTER:
-            self.stop_requested.set()  # The page stopped asking for progress: it was closed.
+        if not self.stop_requested.is_set() and time.monotonic() - self.last_seen > ABANDONED_AFTER:
+            # The page stopped asking for progress: it was closed, or is asleep in the background.
+            self.abandoned = True
+            self.stop_requested.set()
         return self.stop_requested.is_set()
 
     def view(self) -> Dict[str, Any]:
         out = {"id": self.id, "command": self.command, "state": self.state, "done": self.done,
                "total": self.total, "detail": self.detail, "waiting": self.waiting, "error": self.error,
-               "phase": self.phase}
+               "phase": self.phase, "abandoned": self.abandoned}
         if self.state != "running":
             out["result"] = self.result
         return out
@@ -1832,8 +1886,10 @@ def token_cookie_name(token: str) -> str:
 
 
 def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume_yes: bool = False,
-               cookie_samesite: str = "Strict") -> Flask:
+               cookie_samesite: str = "Strict", own_address: Optional[str] = None) -> Flask:
     """allow_any_host turns off the check that requests are addressed to this machine (--allow-remote).
+    own_address is one more loopback address requests may be addressed to: the one --host named,
+    when that is not 127.0.0.1 or ::1 (own_loopback_address()).
 
     With a token (--container, --desktop), every request must carry it: the address printed at startup
     has it as ?token=..., which the page swaps for a cookie. The host check alone can't stop a direct
@@ -1843,6 +1899,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
     """
     app = Flask(__name__)
     token_cookie = token_cookie_name(token) if token else ""
+    host_names = LOOPBACK_NAMES | ({own_address} if own_address else set())
     rate_lock = threading.Lock()  # One rate-limit run at a time, so runs can't add up past MAX_RPS.
     jobs: Dict[str, Job] = {}
     jobs_lock = threading.Lock()
@@ -1917,7 +1974,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
     def only_this_machine():
         # A page on another site can point its own domain at 127.0.0.1 (DNS rebinding);
         # refusing other host names stops it from driving this UI.
-        if not allow_any_host and (urlsplit("//" + request.host).hostname or "") not in LOOPBACK_NAMES:
+        if not allow_any_host and (urlsplit("//" + request.host).hostname or "") not in host_names:
             return jsonify({"error": "This wafmap web UI only answers requests addressed to "
                                      "127.0.0.1 or localhost."}), 403
         origin = request.headers.get("Origin")
@@ -2054,6 +2111,8 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
                     log_problem("error" if status >= 500 else "warning",
                                 f"{label} of {payload.get('url', '?')} failed: {job.error}")
                 elif job.stop_requested.is_set():
+                    if job.abandoned:
+                        _say_the_page_left(body)
                     job.state = "stopped"
                 else:
                     job.state = "done"
@@ -2259,8 +2318,10 @@ def main(argv: Optional[List[str]] = None) -> None:
         # The token is the login (DK3): without it any program on this computer could drive the web UI.
         # Browsers can't, even without it: the host and Origin checks stop them.
         token = secrets.token_urlsafe(24)
+    # --host 127.0.0.2 is this machine too: requests addressed to exactly that address are answered.
     app = create_app(allow_any_host=not local and args.allow_remote, token=token, assume_yes=args.yes,
-                     cookie_samesite="Lax" if args.desktop else "Strict")
+                     cookie_samesite="Lax" if args.desktop else "Strict",
+                     own_address=None if args.container else own_loopback_address(args.host))
     app.debug = args.debug
     if args.port is not None:
         ports = [args.port]
