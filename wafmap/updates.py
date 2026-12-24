@@ -267,13 +267,17 @@ class Fetcher:
             return _read_regular_file(self.folder, rel, limit)
         import requests
 
+        from wafmap.body_limit import bounded_bodies
+
         if self.session is None:  # one connection for the whole update, not a new one per file
             self.session = requests.Session()
         session = self.session
         url = f"{HUB}/{rel}"
         try:
-            with session.get(url, timeout=TIMEOUT, stream=True, allow_redirects=False,
-                             headers={"User-Agent": _user_agent()}) as response:
+            with bounded_bodies(session, limit):  # for a redirect; any other body is read below
+                response = session.get(url, timeout=TIMEOUT, stream=True, allow_redirects=False,
+                                       headers={"User-Agent": _user_agent()})
+            with response:
                 if response.status_code != 200:
                     raise UpdateError(f"{url} answered HTTP {response.status_code}")
                 body = b""

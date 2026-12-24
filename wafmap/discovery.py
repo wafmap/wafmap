@@ -455,10 +455,12 @@ def fetch(
     Fetch the target with a single GET, following redirects.
 
     Keeps headers and cookies from every hop, since a CDN may only front the
-    first hop, and reads at most MAX_BODY_BYTES of the final body.
+    first hop, and reads at most MAX_BODY_BYTES of the final body and of each
+    redirect's own body.
     """
     session = session or requests.Session()
-    response = session.get(url, params=params, allow_redirects=True, timeout=timeout, stream=True)
+    with body_limit.bounded_bodies(session, MAX_BODY_BYTES):
+        response = session.get(url, params=params, allow_redirects=True, timeout=timeout, stream=True)
     try:
         body = _read_capped_body(response, timeout)
     finally:

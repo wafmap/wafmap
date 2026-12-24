@@ -16,7 +16,8 @@ only the size limit applies.
 
 It applies to every response of the session while active, redirect hops included, and leaves
 alone a response whose body the caller reads itself (stream=True, as `discover` does with its own
-smaller limit) or that was already read.
+smaller limit) or that was already read. A redirect is the exception: the HTTP library reads its
+body to the end before it goes on, also with stream=True, so that body is always limited.
 
 This module prints nothing.
 """
@@ -102,6 +103,17 @@ def read_bounded(response, limit: int = MAX_READ_BYTES, seconds: Optional[float]
     return cut
 
 
+def _read_redirect(response, limit: int, seconds: Optional[float]) -> None:
+    """read_bounded() for a redirect inside a streamed request. Only its headers are needed to go
+    on, so a body that can't be read is left empty instead of ending the request."""
+    try:
+        cut = read_bounded(response, limit, seconds)
+    except requests.RequestException:
+        response._content, response._content_consumed, cut = b"", True, True
+    if cut:
+        response.close()
+
+
 @contextmanager
 def bounded_bodies(session, limit: int = MAX_READ_BYTES):
     """While active, at most `limit` bytes of each response body are read, for at most as long as
@@ -113,9 +125,13 @@ def bounded_bodies(session, limit: int = MAX_READ_BYTES):
         return
 
     def cap(response, *args, **kwargs):
-        if kwargs.get("stream") or getattr(response, "_content_consumed", True):
+        if getattr(response, "_content_consumed", True):
             return response
-        if read_bounded(response, limit, body_seconds(kwargs.get("timeout"))):
+        seconds = body_seconds(kwargs.get("timeout"))
+        if kwargs.get("stream"):
+            if response.is_redirect:
+                _read_redirect(response, limit, seconds)
+        elif read_bounded(response, limit, seconds):
             response.close()  # the rest is never read, so this connection can't be used again
         return response
 

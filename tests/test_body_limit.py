@@ -184,7 +184,7 @@ def test_a_request_sent_exactly_reads_a_bounded_body_too(big_site, monkeypatch):
 import gzip  # noqa: E402
 import time  # noqa: E402
 
-from wafmap import discovery  # noqa: E402
+from wafmap import discovery, updates  # noqa: E402
 
 # The time limit needs the body as it arrives, which urllib3 offers from 2.1 on.
 needs_read1 = pytest.mark.skipif(not hasattr(requests.packages.urllib3.response.HTTPResponse, "read1"),
@@ -305,3 +305,129 @@ def test_discover_reads_a_slow_page_for_as_long_as_its_timeout(slow_site):
                                               (True, None), ("5", None), ((1, None), None)])
 def test_the_time_a_body_gets_comes_from_the_requests_timeout(timeout, seconds):
     assert body_limit.body_seconds(timeout) == seconds
+
+
+# ---- the body of a redirect, when the caller streams the answer it ends on ------------------------
+
+@pytest.fixture
+def redirecting_site():
+    """A local site whose redirects to /page carry a body of their own: /endless one that never stops,
+    /bomb a small gzip body that unpacks to 200 MB, /broken one that isn't the gzip it says it is,
+    /drip a byte every 0.05 s for 3 s, /small a short one. It counts bytes sent and connections."""
+    seen = {"bytes": 0, "connections": 0}
+    bomb = gzip.compress(b"\0" * (200 * MEGABYTE), 9)
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def setup(self):
+            seen["connections"] += 1
+            super().setup()
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            try:
+                if path == "/page":
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(PAGE)))
+                    self.end_headers()
+                    self.wfile.write(PAGE)
+                    return
+                self.send_response(302)
+                self.send_header("Location", "/page")
+                self.send_header("Set-Cookie", "hop=1")
+                if path == "/endless":
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    while seen["bytes"] < 100 * MEGABYTE:  # enough to show it; a real one goes on
+                        self.wfile.write(b"10000\r\n" + b"x" * 65536 + b"\r\n")
+                        seen["bytes"] += 65536
+                    self.wfile.write(b"0\r\n\r\n")
+                elif path == "/drip":
+                    self.send_header("Content-Length", "60")
+                    self.end_headers()
+                    for _ in range(60):
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                else:
+                    body = {"/bomb": bomb, "/broken": b"not gzip at all"}.get(path, b"Moved.")
+                    if path in ("/bomb", "/broken"):
+                        self.send_header("Content-Encoding", "gzip")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+            except OSError:
+                pass  # the client stopped reading and closed the connection
+
+        def log_message(self, *args):
+            pass
+
+    class QuietServer(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            pass
+
+    server = QuietServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", seen
+    server.shutdown()
+
+
+def _kept(monkeypatch):
+    """How many bytes of each redirect's body were kept, filled in while requests are sent."""
+    sizes = []
+    follow = requests.Session.get_redirect_target
+
+    def spy(self, response):
+        target = follow(self, response)
+        if target:
+            sizes.append(response)
+        return target
+
+    monkeypatch.setattr(requests.Session, "get_redirect_target", spy)
+    return lambda: [len(r.content) for r in sizes]
+
+
+@pytest.mark.parametrize("path", ["/endless", "/bomb"])
+def test_discover_does_not_read_a_redirects_body_to_its_end(redirecting_site, monkeypatch, path):
+    base, seen = redirecting_site
+    kept = _kept(monkeypatch)
+    session = _session()
+
+    found = discovery.fetch(base + path, session=session, timeout=5)
+
+    assert found.status_code == 200 and found.body == PAGE.decode()
+    assert found.redirects == [base + path] and found.cookies == ["hop"]  # what the redirect said is kept
+    assert max(kept()) <= discovery.MAX_BODY_BYTES
+    assert seen["bytes"] < 20 * MEGABYTE
+    assert session.hooks["response"] == []
+
+
+@needs_read1
+def test_discover_does_not_wait_for_a_redirects_slow_body(redirecting_site):
+    base, _ = redirecting_site
+    start = time.monotonic()
+    found = discovery.fetch(base + "/drip", session=_session(), timeout=0.4)
+    assert time.monotonic() - start < 1.5  # the whole body takes 3 s
+    assert found.status_code == 200 and found.body == PAGE.decode()
+
+
+def test_a_redirect_with_a_broken_body_is_still_followed(redirecting_site):
+    base, _ = redirecting_site
+    found = discovery.fetch(base + "/broken", session=_session(), timeout=5)
+    assert found.status_code == 200 and found.redirects == [base + "/broken"]
+
+
+def test_a_redirect_with_a_small_body_keeps_its_connection(redirecting_site):
+    base, seen = redirecting_site
+    found = discovery.fetch(base + "/small", session=_session(), timeout=5)
+    assert found.status_code == 200 and seen["connections"] == 1
+
+
+def test_an_update_does_not_read_a_redirects_body_to_its_end(redirecting_site, monkeypatch):
+    base, seen = redirecting_site
+    kept = _kept(monkeypatch)
+    monkeypatch.setattr(updates, "HUB", base)
+    with pytest.raises(updates.UpdateError, match="HTTP 302"):
+        updates.Fetcher(session=_session()).get("endless", 10_000)
+    assert max(kept()) <= 10_000 and seen["bytes"] < 20 * MEGABYTE
