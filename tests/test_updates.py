@@ -182,6 +182,42 @@ def test_plugins_needing_a_newer_wafmap_or_failing_checks_are_skipped(site):
     assert "HUB_EXTRA" in names and "TOO_NEW" not in names and "BROKEN" not in names
 
 
+def test_a_plugin_the_checks_fail_on_is_not_installed_and_the_rest_is(site, monkeypatch):
+    from wafmap import plugin_schema
+
+    site.add(pid="odd", text=plugin_text(pid="odd", name="ODD"))
+    site.add(pid="example-edge", kind="detection", text=vendor_text(
+        extra='block_page:\n  headers:\n    - header: server\n      regex: "\u00df[a-z]+"\n'))
+    site.add()
+    site.write()
+    checked = plugin_schema.check_plugin
+
+    def failing(plugin, strict=False):
+        if plugin.get("name") == "ODD":
+            raise TypeError("a check that can't handle this plugin")
+        return checked(plugin, strict)
+    monkeypatch.setattr(plugin_schema, "check_plugin", failing)
+    result = update("--from", str(site.root))
+    assert result.exit_code == 0 and result.exception is None, repr(result.exception)
+    for path in ("plugins/wafmap/odd.yaml", "plugins/wafmap/example-edge.yaml"):
+        assert f"{path} failed wafmap's plugin checks" in result.output
+    names = loaded()
+    assert "HUB_EXTRA" in names and "ODD" not in names
+    assert "Example Edge" not in {p["name"] for p in plugin_loader.load_detection_plugins()}
+
+
+def test_a_deeply_nested_state_file_reads_as_no_state(site):
+    site.add()
+    site.write()
+    assert update("--from", str(site.root)).exit_code == 0
+    (updates.data_dir() / updates.STATE_NAME).write_text("[" * 100_000, encoding="utf-8")
+    assert updates.read_state() == {}
+    assert "HUB_EXTRA" in loaded()
+    result = update("--from", str(site.root))
+    assert result.exit_code == 0 and result.exception is None, repr(result.exception)
+    assert updates.read_state()["sequence"] == 100
+
+
 def test_check_installs_nothing(site):
     site.add()
     site.write()
@@ -520,6 +556,18 @@ def test_a_pipe_in_a_from_folder_is_refused_without_blocking(site):
     os.mkfifo(site.root / "index.json")
     result = update("--from", str(site.root))
     assert result.exit_code == 1 and "not a plain file" in result.output
+
+
+@pytest.mark.parametrize("name", ["index.json", "plugins/wafmap/extra-one.yaml"])
+def test_a_link_to_itself_in_a_from_folder_is_refused_like_any_link(site, name):
+    site.add()
+    site.write()
+    (site.root / name).unlink()
+    (site.root / name).symlink_to(Path(name).name)
+    result = update("--from", str(site.root))
+    assert result.exit_code == 1 and isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "is a link" in result.output
+    assert "HUB_EXTRA" not in loaded()
 
 
 def test_a_linked_folder_inside_a_from_folder_is_refused(site, tmp_path):

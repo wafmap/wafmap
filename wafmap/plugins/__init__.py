@@ -1,4 +1,5 @@
 import os
+import stat
 from typing import List, Optional
 
 import yaml
@@ -53,9 +54,21 @@ def extra_plugin_dirs():
 def _read_plugin(path: str):
     """(plugin, None) for a usable plugin file, else (None, why it was skipped)."""
     try:
-        if os.path.getsize(path) > MAX_PLUGIN_BYTES:
-            return None, f"larger than {MAX_PLUGIN_BYTES // 1024} KB"
-        with open(path, "r", encoding="utf-8") as f:
+        # Opened without waiting, then checked: a pipe or device named like a plugin would
+        # otherwise block the load for ever, or never end.
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+        try:
+            found = os.fstat(fd)
+            if not stat.S_ISREG(found.st_mode):
+                return None, "not a plain file"
+            if found.st_size > MAX_PLUGIN_BYTES:
+                return None, f"larger than {MAX_PLUGIN_BYTES // 1024} KB"
+            f = os.fdopen(fd, "r", encoding="utf-8")
+            fd = -1
+        finally:
+            if fd != -1:
+                os.close(fd)
+        with f:
             data = yaml.safe_load(f)
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
@@ -96,6 +109,10 @@ def load_plugins(plugin_dir, warnings: Optional[List[str]] = None):
                     if not problem:
                         # A plugin written for a newer schema or a newer wafmap is skipped, not half-run.
                         problem = plugin_schema.compatibility(plugin_data, _engine_version())
+                    if not problem:
+                        # Names and text that would rewrite the terminal or a report are never loaded.
+                        unshown = plugin_schema.text_problem(plugin_data)
+                        problem = f"{unshown[0]} {unshown[1]}".strip() if unshown else None
                     if not problem and plugin_schema.plugin_kind(plugin_data) == "detection":
                         # Vendor signals run against every site: unsafe regular expressions, bad IP
                         # ranges or oversized lists are never loaded, whatever the plugin's source.

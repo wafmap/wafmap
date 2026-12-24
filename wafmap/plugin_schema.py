@@ -40,14 +40,15 @@ DETECTION_TYPES = ("cdn", "waf", "bot", "other")
 
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,63}$")
 # SemVer 2.0.0: MAJOR.MINOR.PATCH, optional -prerelease and +build.
-SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)"
+SEMVER_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
                        r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$")
 # An SPDX licence identifier or expression, e.g. "Apache-2.0", "MIT OR Apache-2.0".
 SPDX_RE = re.compile(r"^\(?[A-Za-z0-9.+-]+\)?(?: (?:AND|OR|WITH) \(?[A-Za-z0-9.+-]+\)?)*$")
 TAG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
-CVE_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.IGNORECASE)
+CVE_RE = re.compile(r"^CVE-[0-9]{4}-[0-9]{4,}$", re.IGNORECASE)
 REFERENCE_RE = re.compile(r"https://[^\s/]+\S*")
-# ASCII digits only: str.isdigit() also accepts characters like "²" that int() rejects.
+# ASCII digits only, here and in the patterns above: str.isdigit() also accepts characters like
+# "²" that int() rejects, and \d accepts every script's digits ("٢").
 DIGITS_RE = re.compile(r"[0-9]{1,9}")
 MAX_AUTHOR = 64
 
@@ -93,6 +94,37 @@ def structure_problem(data: Any) -> Optional[str]:
         elif isinstance(value, (list, tuple, set)):
             stack.extend((item, depth + 1) for item in value)
     return None
+
+
+# Characters that change what a terminal or a report shows instead of being shown: control
+# characters other than tab and newline (ESC starts an escape sequence, a carriage return
+# rewrites the line) and the marks that make text read in another order than it is written.
+UNSHOWN_RE = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def text_problem(plugin: Any) -> Optional[Tuple[str, str]]:
+    """(field, why) for the first name or text value in a plugin that holds a character from
+    UNSHOWN_RE, or None. What is sent to the site as it is written isn't checked: a payload, a
+    variant's transforms and a request's multipart parts and cookies. Never recurses."""
+    stack = [(plugin, "", "")]
+    while stack:
+        value, key, where = stack.pop()
+        if isinstance(value, dict):
+            for name, item in value.items():
+                if isinstance(name, str) and UNSHOWN_RE.search(name):
+                    return where, _unshown(name, "has a field name with")
+                if name in ("payload", "transforms") or (key == "request" and name in ("multipart", "cookies")):
+                    continue
+                stack.append((item, name, f"{where}.{name}"[:80] if where else str(name)[:80]))
+        elif isinstance(value, (list, tuple)):
+            stack.extend((item, key, f"{where}[{index}]") for index, item in enumerate(value))
+        elif isinstance(value, str) and UNSHOWN_RE.search(value):
+            return where, _unshown(value, "contains")
+    return None
+
+
+def _unshown(text: str, what: str) -> str:
+    return f"{what} a control or text-direction character (U+{ord(UNSHOWN_RE.search(text).group()):04X})"
 
 
 def schema_number(value: Any) -> Optional[int]:
@@ -142,7 +174,7 @@ def _metadata_problem(key: str, value: Any) -> Optional[str]:
     if key == "schema_version":
         if isinstance(value, int) and not isinstance(value, bool):
             return f'write it as a quoted string, e.g. schema_version: "{value}"'
-        if not isinstance(value, str) or not re.fullmatch(r"\d+", value.strip()):
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9]+", value.strip()):
             return 'must be a whole number in quotes, e.g. "1"'
     elif key == "id":
         if not isinstance(value, str) or not ID_RE.fullmatch(value):
@@ -411,19 +443,27 @@ def _unbounded(op, av) -> bool:
     return op in _REPEATS and (av[1] == _sre.MAXREPEAT or av[1] > LONG_REPEAT)
 
 
+# What re.IGNORECASE reads as an ASCII letter besides its two cases: the dotted capital I and
+# the dotless small i, the long s and the Kelvin sign. So [a-z] matches "ſ", and "ſ" matches s.
+_SAME_LETTER = {"i": "\u0130\u0131", "s": "\u017f", "k": "\u212a"}
+
+
 def _in_set(item, char: str) -> bool:
     """Whether the one-character item (a literal, ., or a [set]) of a repeat can match char,
-    ignoring case as wafmap matches. Anything more complex counts as matching everything."""
+    ignoring case as wafmap matches. Anything more complex counts as matching everything, and
+    so does every char outside ASCII (what else reads as that letter isn't listed here)."""
     op, av = item
-    candidates = {char, char.lower(), char.upper()}
+    if not char.isascii():
+        return True
+    candidates = {char.lower(), char.upper()} | set(_SAME_LETTER.get(char.lower(), ""))
     if op == _sre.LITERAL:
-        return chr(av) in candidates or chr(av).lower() in candidates
+        return chr(av) in candidates
     if op == _sre.IN:
         negate = any(o == _sre.NEGATE for o, _ in av)
         hit = False
         for o, a in av:
             if o == _sre.LITERAL:
-                hit |= any(c == chr(a) or c == chr(a).lower() or c == chr(a).upper() for c in candidates)
+                hit |= chr(a) in candidates
             elif o == _sre.RANGE:
                 hit |= any(a[0] <= ord(c) <= a[1] for c in candidates)
             elif o == _sre.CATEGORY:
@@ -436,19 +476,13 @@ def _in_set(item, char: str) -> bool:
 
 
 def _sequence_problem(items, anchored: bool) -> Optional[str]:
-    """Rules for one run of the pattern (groups that aren't repeated are read inline), so that
-    re.search stays close to linear: no unbounded repeat is of . or a negated set; each one
-    comes right after a ^ at the start, or a character it can't match (so two runs of it can't
-    overlap); and between two unbounded repeats there is a literal the first one can't match."""
-    flat = []
-
-    def inline(seq):
-        for op, av in seq:
-            if op == _sre.SUBPATTERN:
-                inline(av[-1])
-            else:
-                flat.append((op, av))
-    inline(items)
+    """Rules for one run of the pattern, so that re.search stays close to linear: no unbounded
+    repeat is of . or a negated set; each one comes right after a ^ at the start, or a character
+    it can't match (so two runs of it can't overlap); and between two unbounded repeats there is a
+    literal the first one can't match. A group that isn't repeated is read inline, and so are an
+    atomic group (?>...) and a group counted once ({1}). An optional group ((...)?, {0,1}) is read
+    inline as well, but the text may skip it, so nothing in it keeps two repeats apart."""
+    atomic = getattr(_sre, "ATOMIC_GROUP", None)
     previous = None  # the item of the last unbounded repeat with no separator since
     consumed = False
     last = None  # the element just before the current one
@@ -462,43 +496,65 @@ def _sequence_problem(items, anchored: bool) -> Optional[str]:
         if op == _sre.BRANCH:
             return all(branch and (branch[-1][0] == _sre.AT or fence(branch[-1], item)) for branch in av[1])
         return False
-    for op, av in flat:
-        if op == _sre.AT:
-            anchored = anchored or (not consumed and av in (_sre.AT_BEGINNING, _sre.AT_BEGINNING_STRING))
-            continue
-        if op == _sre.BRANCH:
-            for branch in av[1]:
-                problem = _sequence_problem(branch, anchored and not consumed)
+
+    def run(seq) -> Optional[str]:
+        nonlocal anchored, previous, consumed, last
+        for op, av in seq:
+            if op in (_sre.SUBPATTERN, atomic):
+                problem = run(av[-1] if op == _sre.SUBPATTERN else av)
                 if problem:
                     return problem
+                continue
+            if op in _REPEATS and av[1] <= 1:
+                was_anchored, earlier = anchored, previous
+                problem = run(av[2])
+                if problem:
+                    return problem
+                if av[0] == 0:  # optional: what follows may come right after what was before it
+                    anchored = was_anchored
+                    if earlier is not None:
+                        previous = earlier if previous in (None, earlier) else (_sre.ANY, None)
+                    consumed = True
+                    last = (op, av)
+                continue
+            if op == _sre.AT:
+                anchored = anchored or (not consumed and av in (_sre.AT_BEGINNING, _sre.AT_BEGINNING_STRING))
+                continue
+            if op == _sre.BRANCH:
+                for branch in av[1]:
+                    problem = _sequence_problem(branch, anchored and not consumed)
+                    if problem:
+                        return problem
+                consumed = True
+                last = (op, av)
+                continue
+            if _unbounded(op, av):
+                sub = list(av[2])
+                if any(o in (_sre.ANY, _sre.NOT_LITERAL) or (o == _sre.IN and any(x == _sre.NEGATE for x, _ in a))
+                       for o, a in sub):
+                    return "repeats . or a negated [^...] set without limit; list the characters it may match"
+                if not consumed and not anchored:
+                    return "starts with a repetition; start with fixed text or anchor it with ^"
+                if consumed and not fence(last, sub[0] if len(sub) == 1 else (_sre.ANY, None)):
+                    return "has a repetition right after text it can match itself, which can take very long on " \
+                           "some input; put a character before it that it can't match"
+                if previous is not None:
+                    return "has two repetitions that can match the same text one after the other, which can " \
+                           "take very long on some input; put a character between them that the first can't match"
+                previous = sub[0] if len(sub) == 1 else (_sre.ANY, None)
+            elif op == _sre.LITERAL:
+                if previous is not None and not _in_set(previous, chr(av)):
+                    previous = None
             consumed = True
             last = (op, av)
-            continue
-        if _unbounded(op, av):
-            sub = list(av[2])
-            if any(o in (_sre.ANY, _sre.NOT_LITERAL) or (o == _sre.IN and any(x == _sre.NEGATE for x, _ in a))
-                   for o, a in sub):
-                return "repeats . or a negated [^...] set without limit; list the characters it may match"
-            if not consumed and not anchored:
-                return "starts with a repetition; start with fixed text or anchor it with ^"
-            if consumed and not fence(last, sub[0] if len(sub) == 1 else (_sre.ANY, None)):
-                return "has a repetition right after text it can match itself, which can take very long on " \
-                       "some input; put a character before it that it can't match"
-            if previous is not None:
-                return "has two repetitions that can match the same text one after the other, which can " \
-                       "take very long on some input; put a character between them that the first can't match"
-            previous = sub[0] if len(sub) == 1 else (_sre.ANY, None)
-        elif op == _sre.LITERAL:
-            if previous is not None and not _in_set(previous, chr(av)):
-                previous = None
-        consumed = True
-        last = (op, av)
-    return None
+        return None
+    return run(items)
 
 
 def regex_problem(text: Any) -> Optional[str]:
     """Why a detection plugin's regular expression is refused, or None when it is safe to run."""
-    text = str(text)
+    if not isinstance(text, str):
+        return "must be text"
     if len(text) > MAX_REGEX_CHARS:
         return f"is longer than {MAX_REGEX_CHARS} characters"
     if _sre_parse is None:  # pragma: no cover
@@ -555,16 +611,32 @@ def has_regex(plugin: dict) -> bool:
     return bool(block.get("body_regex")) or any(isinstance(p, dict) and "regex" in p for p in patterns)
 
 
+# Address blocks that are never a vendor's public network: this network, private, shared
+# (carrier NAT), loopback, link-local, protocol assignments, documentation, 6to4, benchmarking,
+# multicast and reserved; in IPv6, everything outside 2000::/3 (the only public unicast space,
+# so loopback, unique local, link-local and multicast are all covered) and the special blocks
+# inside it.
+NOT_PUBLIC = tuple(ipaddress.ip_network(block) for block in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12",
+    "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15",
+    "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/3",
+    "::/3", "4000::/2", "8000::/1", "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20"))
+
+
 def ip_range_problem(value: Any) -> Optional[str]:
-    """Why one ip_ranges entry is refused, or None."""
+    """Why one ip_ranges entry is refused, or None. The text is read exactly as the engine reads
+    it, so an entry with spaces around it (which the engine would ignore) is no network here."""
     if not isinstance(value, str):
         return "must be text such as 104.16.0.0/13"
     try:
-        net = ipaddress.ip_network(value.strip(), strict=False)
+        net = ipaddress.ip_network(value, strict=False)
     except ValueError:
         return f"'{value}' isn't an IP network"
     if not net.is_global:
         return f"'{value}' isn't a public network"
+    for block in NOT_PUBLIC:
+        if block.version == net.version and net.overlaps(block):
+            return f"'{value}' isn't a public network: it overlaps {block}"
     if net.prefixlen < MIN_PREFIX[net.version]:
         return f"'{value}' is broader than /{MIN_PREFIX[net.version]}, so it would match unrelated sites"
     return None
@@ -606,7 +678,7 @@ def _check_header_pattern(pattern: Any, where: str, out: List[dict]) -> None:
     if not isinstance(pattern, dict) or not _is_text(pattern.get("header")):
         out.append(finding(ERROR, where, "must be a mapping with a header name"))
         return
-    if "contains" in pattern and not isinstance(pattern["contains"], (str, int)):
+    if "contains" in pattern and not isinstance(pattern["contains"], str):
         out.append(finding(ERROR, f"{where}.contains", "must be text"))
     if "regex" in pattern:
         problem = regex_problem(pattern["regex"])
@@ -793,6 +865,9 @@ def check_plugin(plugin: Any, strict: bool = False) -> List[Dict[str, str]]:
         return [finding(ERROR, "", f"can't be used: {problem}")]
     if not _is_text(plugin.get("name")):
         out.append(finding(ERROR, "name", "is required"))
+    unshown = text_problem(plugin)
+    if unshown:
+        out.append(finding(ERROR, unshown[0], f"{unshown[1]}; wafmap skips the plugin"))
     kind = plugin_kind(plugin)
     if kind == "attack":
         _check_attack(plugin, out)

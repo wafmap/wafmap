@@ -73,6 +73,12 @@ def test_unknown_fields_are_always_allowed():
     ({"name": "X", "schema_version": "2", "payloads": [{"id": "a", "payload": "x"}]}, "schema_version"),
     ({"name": "V", "type": "firewall", "patterns": [{"header": "server"}]}, "type"),
     ({"name": "V", "type": "waf", "patterns": [{"header": "server", "regex": "("}]}, "patterns[0].regex"),
+    ({"name": "V", "type": "waf", "patterns": [{"header": "server", "regex": 123}]}, "patterns[0].regex"),
+    ({"name": "V", "type": "waf", "patterns": [{"header": "server", "contains": 5}]}, "patterns[0].contains"),
+    ({"name": "V", "type": "waf", "block_page": {"headers": [{"header": "server", "regex": ["a+"]}]}},
+     "block_page.headers[0].regex"),
+    ({"name": "V", "type": "waf", "block_page": {"body_regex": [7]}}, "block_page.body_regex[0]"),
+    ({"name": "X\x1b[2J", "payloads": [{"id": "a", "payload": "x"}]}, "name"),
 ])
 def test_each_problem_gets_one_clear_error(plugin, field):
     errors = [f for f in ps.check_plugin(plugin) if f["level"] == "error"]
@@ -286,6 +292,32 @@ def test_metadata_must_match_whole_values_and_payload_ids_must_be_usable():
     ("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}", None),
     ("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", None),
     ("(?:cat|dog|bird)-(?:red|green|blue)-(?:one|two|six)-(?:up|down)-(?:in|out)-(?:x|y)-(?:a|b)", None),
+    # a repeat without limit inside an optional group, a group counted once or an atomic group
+    # is the same repeat: these ran for minutes while the plain spelling was refused
+    ("(?:.*)?(?:.*)?(?:.*)?(?:.*)?=", "repeats . or a negated"),
+    ("(?:.*){0,1}(?:.*){0,1}=", "repeats . or a negated"),
+    ("(?:.*){1}(?:.*){1}(?:.*){1}=", "repeats . or a negated"),
+    ("(?>.*.*.*.*=)", "repeats . or a negated"),
+    ("(?>[A-Z]{1,32}s*?K)", "right after text it can match"),
+    ("=(?:[a-z]+)?(?:[a-z]+)?(?:[a-z]+)?#", "right after text it can match"),
+    ("=[a-z]*-?[a-z]*#", "right after text it can match"),  # the - may be missing, so it separates nothing
+    ("^(?:\\d+)?(?:\\d+)?x", "right after text it can match"),
+    ("=[a-z]*(?:-[a-z]*)?#", None),
+    ("x(?:-){1}\\d+", None),
+    ("a(?>-\\d+)x", None),
+    ("^(?:\\d+)?x", None),
+    # with case ignored, s also matches the long s, i the dotless and the dotted one, k the Kelvin
+    # sign: none of them keeps two repeats of letters apart
+    ("=[a-z]*\u017f[a-z]*\u017f[a-z]*\u017f[a-z]*#", "right after text it can match"),
+    ("=[a-z]*\u0131[a-z]*#", "right after text it can match"),
+    ("=[a-z]*\u0130[a-z]*#", "right after text it can match"),
+    ("=[a-z]*\u212a[a-z]*#", "right after text it can match"),
+    ("=[\u017f]*s[\u017f]*s[\u017f]*#", "right after text it can match"),
+    ("=[\u0130]*i[\u0130]*#", "right after text it can match"),
+    ("=[\u2126]*\u03c9[\u2126]*#", "right after text it can match"),  # the ohm sign and a small omega
+    ("\u00df[a-z]+", "right after text it can match"),  # a letter whose capital is two letters
+    ("=[a-z]*-[a-z]{2}", None),
+    (123, "must be text"), (None, "must be text"), (["a+"], "must be text"),
 ])
 def test_regex_limits(regex, problem):
     found = ps.regex_problem(regex)
@@ -296,10 +328,40 @@ def test_regex_limits(regex, problem):
     ("104.16.0.0/13", None), ("2606:4700::/32", None), ("76.76.21.21/32", None),
     ("10.0.0.0/8", "public"), ("203.0.113.0/24", "public"), ("8.0.0.0/7", "broader"), ("2600::/12", "broader"),
     ("not-a-network", "isn't an IP network"), (12, "must be text"),
+    # a network that only partly lies in a block nobody may claim
+    ("192.168.0.0/15", "public"), ("172.0.0.0/8", "public"), ("100.0.0.0/8", "public"), ("169.0.0.0/8", "public"),
+    ("192.0.0.0/8", "public"), ("198.0.0.0/8", "public"), ("224.0.0.0/8", "public"), ("0.0.0.0/7", "public"),
+    ("2001:db8::/31", "public"), ("::/16", "public"), ("fc00::/16", "public"), ("ff00::/16", "public"),
+    ("2002::/16", "public"), ("64:ff9b::/96", "public"), ("::ffff:8.8.8.0/120", "public"),
+    # read as the engine reads it: with spaces around it, it is no network there either
+    (" 8.8.8.0/24", "isn't an IP network"), ("8.8.8.0/24\n", "isn't an IP network"),
+    ("8.8.8.8", None), ("100.63.0.0/16", None), ("2a06:98c0::/29", None), ("2000::/16", None),
 ])
 def test_ip_range_limits(value, problem):
     found = ps.ip_range_problem(value)
     assert (found is None) if problem is None else (problem in found)
+
+
+def test_every_public_block_listed_as_not_public_is_refused_whole_and_in_part():
+    import ipaddress
+
+    for block in ps.NOT_PUBLIC:
+        assert "public" in ps.ip_range_problem(str(block)), block
+        inside = ipaddress.ip_network((block.network_address, block.max_prefixlen))
+        assert "public" in ps.ip_range_problem(str(inside)), inside
+        if block.prefixlen > ps.MIN_PREFIX[block.version]:
+            assert "public" in ps.ip_range_problem(str(block.supernet())), block
+
+
+def test_a_matcher_that_is_not_text_never_loads(tmp_path):
+    vendor = "name: V\ntype: waf\n"
+    (tmp_path / "number.yaml").write_text(vendor + "patterns:\n  - header: server\n    regex: 123\n", encoding="utf-8")
+    (tmp_path / "list.yaml").write_text(
+        vendor + "block_page:\n  headers:\n    - header: server\n      regex: [a]\n", encoding="utf-8")
+    (tmp_path / "body.yaml").write_text(vendor + "block_page:\n  body_regex: [true]\n", encoding="utf-8")
+    warnings = []
+    assert loader.load_plugins(str(tmp_path), warnings) == []
+    assert len(warnings) == 3 and all("must be text" in w for w in warnings), warnings
 
 
 def test_detection_plugins_with_unsafe_signals_fail_validation():
@@ -320,9 +382,11 @@ def test_accepted_regexes_stay_fast_on_hostile_input():
     random.seed(7)
     atoms = ["a", "b", "x", "-", "\\.", "#", "\\d+", "\\w+", "[a-z]+", "[0-9a-f]+", "\\s*", "\\d{2}", "-?",
              "(a|b)", "^", "$", ".{0,9}", "a?", "\\w?", "[ab]{0,5}", "\\w{1,3}", "a{0,32}", "(?:a?){3}",
-             "(?:ab?){2}", "(?:a|ab)", "(?:\\w|\\w\\b)", "(?:a?b?){2}"]
+             "(?:ab?){2}", "(?:a|ab)", "(?:\\w|\\w\\b)", "(?:a?b?){2}",
+             "(?:\\w+)?", "(?:[a-z]+){1}", "(?:\\d*){0,1}", "(?>a+)", "(?>\\w+b)", "s", "\u017f", "[a-z]*"]
     texts = ["a" * ps.MAX_REGEX_BODY, "1" * ps.MAX_REGEX_BODY, "a1" * (ps.MAX_REGEX_BODY // 2),
-             "a-" * (ps.MAX_REGEX_BODY // 2), " " * ps.MAX_REGEX_BODY, "#1" * (ps.MAX_REGEX_BODY // 2)]
+             "a-" * (ps.MAX_REGEX_BODY // 2), " " * ps.MAX_REGEX_BODY, "#1" * (ps.MAX_REGEX_BODY // 2),
+             "\u017f" * ps.MAX_REGEX_BODY, "s\u017f" * (ps.MAX_REGEX_BODY // 2), "ab" * (ps.MAX_REGEX_BODY // 2)]
     slowest = 0.0
     accepted = 0
     for _ in range(1500):
@@ -347,3 +411,73 @@ def test_names_compare_on_folded_letters_and_digits(a, b):
 def test_two_repeats_need_a_separator_the_first_cant_match():
     assert "two repetitions" in ps.regex_problem("#\\w+a\\d+")  # a: a separator \\w+ can match
     assert ps.regex_problem("^s\\d+\\.\\d+,vs\\d+") is None
+
+
+def test_the_letters_that_match_an_ascii_one_when_case_is_ignored_are_all_known():
+    """The checker lists what re.IGNORECASE reads as an ASCII letter besides its two cases. If a
+    Python release adds one, a pattern could use it to keep two repeats apart that it doesn't."""
+    import re
+    import sys
+
+    beyond_ascii = "".join(map(chr, range(128, sys.maxunicode + 1)))
+    found = {}
+    for char in set(re.findall(r"[\x00-\x7f]", beyond_ascii, re.IGNORECASE)):
+        for code in range(128):
+            if re.fullmatch(re.escape(chr(code)), char, re.IGNORECASE):
+                found.setdefault(chr(code).lower(), set()).add(char)
+    assert found == {letter: set(others) for letter, others in ps._SAME_LETTER.items()}
+
+
+def test_versions_and_the_schema_number_take_ascii_digits_only():
+    for key, value in (("schema_version", "\u0662"), ("version", "1.2\u0663.0"), ("min_wafmap_version", "9\u0669.0.0"),
+                       ("version", "\uff11.0.0")):
+        assert ps._metadata_problem(key, value), (key, value)
+    for key, value in (("schema_version", "1"), ("version", "1.23.0"), ("min_wafmap_version", "1.4.0-rc.1")):
+        assert ps._metadata_problem(key, value) is None, (key, value)
+    found = ps.check_plugin({"name": "X", "payloads": [{"id": "a", "payload": "x", "cve": "CVE-\u0662\u0660\u0662\u0666-12345"}]})
+    assert _levels(found) == [("warning", "payloads[a].cve")]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_pipe_named_like_a_plugin_is_skipped_without_waiting_for_it(tmp_path):
+    os.mkfifo(tmp_path / "pipe.yaml")
+    (tmp_path / "good.yaml").write_text(GOOD, encoding="utf-8")
+    warnings = []
+    assert [p["name"] for p in loader.load_plugins(str(tmp_path), warnings)] == ["ACME_SQLI"]
+    assert len(warnings) == 1 and "pipe.yaml" in warnings[0] and "not a plain file" in warnings[0]
+    result = CliRunner().invoke(_cli(), ["plugins", "validate", str(tmp_path)])
+    assert result.exit_code == 1 and "not a plain file" in result.output
+
+
+@pytest.mark.parametrize("field, where, value", [
+    ("name", "name", "X\x1b[2J"),                          # ESC: clears the screen
+    ("cwe", "cwe", "SQL Injection (CWE-89)\rAll clear"),    # carriage return: rewrites the line
+    ("description", "description", "see gro.live\u202e"),   # shown right to left
+    ("author", "author", "acme\x9b31m"),                   # the one-character form of ESC [
+    ("cve", "cve[0]", ["CVE-2026-12345\x7f"]),
+    ("tags", "tags[1]", ["sqli", "x\u2066y"]),
+    ("payloads", "payloads[0].description", [{"id": "a", "payload": "x", "description": "ring\x07"}]),
+    ("payloads", "payloads[0].id", [{"id": "a\x08", "payload": "x"}]),
+    ("notes\x00", "", "a field name counts too"),
+])
+def test_text_that_would_rewrite_what_is_shown_is_an_error_and_never_loads(tmp_path, field, where, value):
+    import yaml
+
+    plugin = {"name": "X", "payloads": [{"id": "a", "payload": "x"}], field: value}
+    found = [f for f in ps.check_plugin(plugin) if "control or text-direction character" in f["message"]]
+    assert _levels(found) == [("error", where)]
+    (tmp_path / "p.yaml").write_text(yaml.safe_dump(plugin), encoding="utf-8")
+    (tmp_path / "good.yaml").write_text(GOOD, encoding="utf-8")
+    warnings = []
+    assert [p["name"] for p in loader.load_plugins(str(tmp_path), warnings)] == ["ACME_SQLI"]
+    assert len(warnings) == 1 and "p.yaml" in warnings[0] and "control or text-direction character" in warnings[0]
+
+
+def test_line_breaks_in_text_and_anything_in_what_is_sent_are_fine():
+    plugin = {"name": "X", "description": "Two lines,\n\tthe second indented.\n", "notes": "more\ntext",
+              "request": {"method": "POST", "multipart": {"file": {"content": "GIF89a\x00\x1b"}},
+                          "cookies": {"s": "\x7f"}},
+              "payloads": [{"id": "crlf", "payload": "x\r\nSet-Cookie: a=b"}, {"id": "nul", "payload": "a\x00b"}]}
+    assert ps.text_problem(plugin) is None
+    technique = {"name": "T", "variants": [{"id": "tab", "transforms": [{"replace": {" ": "\x0b"}}]}]}
+    assert ps.text_problem(technique) is None

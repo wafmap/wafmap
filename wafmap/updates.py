@@ -106,7 +106,7 @@ def read_state() -> dict:
     try:
         with open(data_dir() / STATE_NAME, "r", encoding="utf-8") as f:
             state = json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return state if isinstance(state, dict) else {}
 
@@ -295,7 +295,11 @@ def _read_regular_file(folder: Path, rel: str, limit: int) -> bytes:
     device (which could block forever), never outside the folder."""
     path = folder / rel
     try:
-        if path.resolve().parent != (folder.resolve() / rel).parent or path.is_symlink():
+        try:
+            linked = path.resolve().parent != (folder.resolve() / rel).parent or path.is_symlink()
+        except RuntimeError:  # a link that points at itself (Python 3.12 and earlier)
+            linked = True
+        if linked:
             raise UpdateError(f"{rel} in {folder} is a link; copy the site as plain files")
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
         fd = os.open(path, flags)
@@ -437,7 +441,10 @@ def install(fetcher: Fetcher, plan: Plan, progress: Optional[Callable[[int, int,
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(body)
             plugin, problem = _read_plugin(str(target))
-            findings = [] if problem else plugin_schema.check_plugin(plugin, strict=True)
+            try:
+                findings = [] if problem else plugin_schema.check_plugin(plugin, strict=True)
+            except Exception as exc:  # a plugin the checks can't get through is one that failed them
+                findings, problem = [], f"can't be checked ({type(exc).__name__})"
             errors = [f["message"] for f in findings if f["level"] == plugin_schema.ERROR]
             if problem or errors or plugin_schema.plugin_kind(plugin) != entry.kind \
                     or plugin.get("id") != entry.id or str(plugin.get("version")) != entry.version:
