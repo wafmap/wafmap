@@ -468,6 +468,9 @@ def test_a_url_is_written_without_the_credentials_in_it(url, without, shown):
     # A password with a "/" in it is read as a host and a port that is no number.
     ("http://user:Secret/pw123@host.test/", "http://user:Secret/pw123@host.test/ Secret/pw123", "http://host.test/ (not shown)"),
     ("  http://user:Secretpw123@host.test/x", "http://user:Secretpw123@host.test/x", "http://host.test/x"),
+    # A user name with an "@" in it, before such a password: the short "user@" is not all of it.
+    ("http://user@corp:Secret/pw123@host.test/", "Target http://user@corp:Secret/pw123@host.test/ Secret/pw123",
+     "Target http://host.test/ (not shown)"),
     # A scheme typed twice, or one wafmap put https:// in front of: a URL parser reads "http:" or
     # "ftp:" as the host and finds no credentials.
     ("http://http://user:Secretpw123@host.test/", "Target http://http://user:Secretpw123@host.test/ Secretpw123",

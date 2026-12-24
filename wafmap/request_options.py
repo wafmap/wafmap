@@ -155,14 +155,15 @@ class Private:
         # Found in the text, the way without_userinfo() removes them, not by a URL parser: for an
         # address a parser reads, that is the same "user:password"; for one with its scheme twice,
         # the parser finds none.
-        found = _USERINFO.match(url)
-        if not found:
-            try:
-                urlsplit(url).port  # not a number: "user:pass/word@host", read as a host and a port
-            except ValueError:
-                # An address that can't be read is still repeated in the run's error: whatever
-                # stands before its last "@" is taken for "user:password".
-                found = _ANY_USERINFO.match(url)
+        try:
+            urlsplit(url).port  # not a number: "user:pass/word@host", read as a host and a port
+            pattern = _USERINFO
+        except ValueError:
+            # An address that can't be read is still repeated in the run's error: whatever stands
+            # before its last "@" is taken for "user:password", also when a shorter "user@" would
+            # fit (http://user@corp:pass/word@host/).
+            pattern = _ANY_USERINFO
+        found = pattern.match(url)
         raw = found.group(2) if found else ""
         username, _, password = raw.partition(":")
         forms: Set[str] = set()
