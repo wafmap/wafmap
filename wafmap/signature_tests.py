@@ -73,6 +73,7 @@ import urllib3
 from . import body_limit, plugin_schema, scope
 from .body_limit import bounded_bodies
 from .discovery import REQUEST_ERRORS, FetchResult, block_page_matcher, match_block_page
+from .request_options import shown_address
 from .scope import redirects_within  # noqa: F401  (used here, and by evasion.py through this module)
 
 BLOCKED = "BLOCKED"
@@ -515,7 +516,8 @@ def baseline_request(session, url: str, timeout: int, hosts: Optional[Set[str]] 
         resp = session.get(url, params={DEFAULT_PARAM: BASELINE_VALUE}, timeout=timeout)
     except REQUEST_ERRORS as exc:  # also an address the client can't read, such as a malformed redirect
         return {"status_code": None, "blocked": False,
-                "error": f"The normal request to {url} failed: {_no_response_reason(exc, timeout)}."}
+                "error": f"The normal request to {shown_address(url) or 'the site'} failed: "
+                         f"{_no_response_reason(exc, timeout)}."}
     if hosts is not None:
         reached = _hosts([url] + [getattr(r, "url", "") for r in getattr(resp, "history", None) or []]
                          + [getattr(resp, "url", "")])

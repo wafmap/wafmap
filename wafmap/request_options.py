@@ -107,10 +107,13 @@ def _echoed_forms(value: str) -> Set[str]:
     return forms
 
 
-# "user:password@" at the start of an address: everything up to the last "@" before the path.
-_USERINFO = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.-]*://)?)([^/?#]*)@")
+# "user:password@" at the start of an address: everything up to the last "@" before the path. The
+# scheme may be missing or there twice (http://http://user:password@host/, or the ftp:// of an
+# address wafmap put https:// in front of): the credentials are then still where the eye finds them,
+# though a URL parser reads "http:" or "ftp:" as the host.
+_USERINFO = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.-]*://)*)([^/?#]*)@")
 # In an address that can't be read at all: everything up to its last "@".
-_ANY_USERINFO = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.-]*://)?)(.*)@", re.DOTALL)
+_ANY_USERINFO = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.-]*://)*)(.*)@", re.DOTALL)
 
 
 def without_userinfo(url: str) -> str:
@@ -149,17 +152,19 @@ class Private:
                 values += [value, value.rpartition(" ")[2]]  # "Bearer TOKEN": the token alone too
         self._userinfo: List[str] = []
         url = (url or "").strip()
-        try:
-            parts = urlsplit(url)
-            username, password = parts.username, parts.password
-            parts.port  # not a number: "user:pass/word@host", which is read as a host and a port
-            raw = parts.netloc.rpartition("@")[0]
-        except ValueError:
-            # An address that can't be read is still repeated in the run's error, so its credentials
-            # are found by eye: whatever stands before its last "@" is taken for "user:password".
-            found = _ANY_USERINFO.match(url)
-            raw = found.group(2) if found else ""
-            username, _, password = raw.partition(":")
+        # Found in the text, the way without_userinfo() removes them, not by a URL parser: for an
+        # address a parser reads, that is the same "user:password"; for one with its scheme twice,
+        # the parser finds none.
+        found = _USERINFO.match(url)
+        if not found:
+            try:
+                urlsplit(url).port  # not a number: "user:pass/word@host", read as a host and a port
+            except ValueError:
+                # An address that can't be read is still repeated in the run's error: whatever
+                # stands before its last "@" is taken for "user:password".
+                found = _ANY_USERINFO.match(url)
+        raw = found.group(2) if found else ""
+        username, _, password = raw.partition(":")
         forms: Set[str] = set()
         # With no password a long user name is the credential (http://TOKEN@host/, http://KEY:@host/);
         # a short one ("admin@") is only a name and stays.

@@ -455,6 +455,7 @@ def test_a_mistyped_header_line_is_not_repeated_in_the_error():
     # An "@" after the path starts can be a password with a "/" in it: such an address is not repeated.
     ("http://user:Secret/pw123@host.test/", "http://user:Secret/pw123@host.test/", ""),
     ("https://host.test/?email=a@b", "https://host.test/?email=a@b", ""),
+    ("http://http://user:Secretpw123@host.test/", "http://http://host.test/", "http://http://host.test/"),
     ("", "", "")])
 def test_a_url_is_written_without_the_credentials_in_it(url, without, shown):
     from wafmap.request_options import shown_address, without_userinfo
@@ -467,9 +468,32 @@ def test_a_url_is_written_without_the_credentials_in_it(url, without, shown):
     # A password with a "/" in it is read as a host and a port that is no number.
     ("http://user:Secret/pw123@host.test/", "http://user:Secret/pw123@host.test/ Secret/pw123", "http://host.test/ (not shown)"),
     ("  http://user:Secretpw123@host.test/x", "http://user:Secretpw123@host.test/x", "http://host.test/x"),
+    # A scheme typed twice, or one wafmap put https:// in front of: a URL parser reads "http:" or
+    # "ftp:" as the host and finds no credentials.
+    ("http://http://user:Secretpw123@host.test/", "Target http://http://user:Secretpw123@host.test/ Secretpw123",
+     "Target http://http://host.test/ (not shown)"),
+    ("https://ftp://user:Secretpw123@host.test/", "Target https://ftp://user:Secretpw123@host.test/", "Target https://ftp://host.test/"),
 ])
 def test_credentials_in_an_address_that_cannot_be_read_are_still_taken_out(url, result, shown):
     assert build().private(url).clean(result) == shown
+
+
+@pytest.mark.parametrize("url", ["https://example.com/@someone/post?email=a@b.example", "https://unpkg.example:8443/react@18/umd/x.js",
+                                 "https://example.com/", "https://admin@example.com/"])
+def test_an_at_sign_in_a_path_or_query_is_not_taken_for_credentials(url):
+    assert not build().private(url) and build().private(url).clean(f"Target {url}") == f"Target {url}"
+
+
+def test_the_normal_request_error_names_the_site_without_its_credentials(monkeypatch):
+    class Refuses:
+        def get(self, url, **kwargs):
+            raise requests.ConnectionError("no")
+
+    for url, named in (("http://user:Secretpw123@host.test/", "http://host.test/"),
+                       ("http://http://user:Secretpw123@host.test/", "http://http://host.test/"),
+                       ("http://user:1234/Secretpw123@host.test/", "the site")):
+        error = sigtest.baseline_request(Refuses(), url, 5)["error"]
+        assert error.startswith(f"The normal request to {named} failed: ") and "Secretpw123" not in error
 
 
 def test_an_address_that_cannot_be_read_is_named_without_its_password():
