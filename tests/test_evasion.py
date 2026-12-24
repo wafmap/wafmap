@@ -39,9 +39,10 @@ BODY = technique("BODY_LIMIT", "request", [
 
 class FakeWaf(BaseHTTPRequestHandler):
     """Decodes the request once, then blocks a case-sensitive SQL pattern. Bodies over 100 KB get 400
-    (like ModSecurity's body limit); a target with %u gets 400 (a strict server); block_all blocks
-    everything (a WAF that blocks the client as a whole); limit_posts names the POST requests, counted
-    from 1, that get HTTP 429 (with Retry-After when retry_after is set)."""
+    (like ModSecurity's body limit); a target with %u gets 400 (a strict server, in front of the WAF);
+    block_all blocks everything else (a WAF that blocks the client as a whole); refuse_json answers 403
+    to every request labelled application/json, whatever it carries; limit_posts names the POST requests,
+    counted from 1, that get HTTP 429 (with Retry-After when retry_after is set)."""
     protocol_version = "HTTP/1.1"
     seen = []
     state = {"block_all": False}
@@ -50,8 +51,12 @@ class FakeWaf(BaseHTTPRequestHandler):
         raw_target = self.path
         self.seen.append({"method": self.command, "target": raw_target, "body": body,
                           "headers": dict(self.headers)})
+        if "%u" in raw_target:
+            return self._send(400, b"bad request")
         if self.state["block_all"]:
             return self._send(403, b"blocked")
+        if self.state.get("refuse_json") and self.headers.get("Content-Type") == "application/json":
+            return self._send(403, b"no JSON here")
         if self.command == "POST":
             self.state["posts"] = self.state.get("posts", 0) + 1
             if self.state["posts"] in self.state.get("limit_posts", ()):
@@ -59,8 +64,6 @@ class FakeWaf(BaseHTTPRequestHandler):
                 return self._send(429, b"slow down", {"Retry-After": wait} if wait else {})
         if len(body) > 100 * 1024:
             return self._send(400, b"request body too large")
-        if "%u" in raw_target:
-            return self._send(400, b"bad request")
         seen = " ".join([urllib.parse.unquote_plus(raw_target), urllib.parse.unquote_plus(body.decode("latin-1")),
                          self.headers.get("Cookie", ""), self.headers.get("Referer", ""),
                          self.headers.get("User-Agent", "")])
@@ -94,7 +97,8 @@ class FakeWaf(BaseHTTPRequestHandler):
 @pytest.fixture
 def waf():
     FakeWaf.seen = []
-    FakeWaf.state = {"block_all": False, "drop_variants": False, "posts": 0, "limit_posts": (), "retry_after": "7"}
+    FakeWaf.state = {"block_all": False, "drop_variants": False, "refuse_json": False, "posts": 0,
+                     "limit_posts": (), "retry_after": "7"}
     server = ThreadingHTTPServer(("127.0.0.1", 0), FakeWaf)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield f"http://127.0.0.1:{server.server_address[1]}/t", FakeWaf
@@ -163,7 +167,17 @@ def test_row_fields(waf):
     assert row["control_id"] == "sql-injection/boolean_true@query" and row["control_basis"] == "status"
     assert row["wire_value"] == et.normal_wire("query", et.render(SQL, [{"case": "alternate"}], "query").value)
     assert result["techniques"][0] == {"name": "CASE_ALTERNATION", "id": "case-alternation", "version": "1.0.0",
-                                       "source": "local", "family": "syntax"}
+                                       "source": "local", "family": "syntax", "description": ""}
+
+
+def test_each_technique_is_listed_with_its_description_on_one_line(waf):
+    url, _ = waf
+    session = requests.Session()
+    described = {**CASE, "description": "Mixes upper and\n  lower case, letter by letter.\n"}
+    result = evasion.run_evasion(url, _signature(url, [SQL_PLUGIN], session), [SQL_PLUGIN], [described, ENCODINGS],
+                                 session)
+    listed = evasion.export(result, {})["techniques"]
+    assert [t["description"] for t in listed] == ["Mixes upper and lower case, letter by letter.", ""]
 
 
 def test_a_header_payload_gets_text_changes_only(waf):
@@ -287,6 +301,64 @@ def test_a_client_blocked_mid_run_turns_held_rows_into_errors(waf):
     assert all(s == sig.ERROR for s in statuses[2:])
     assert all(r["reason"] == "the site was refusing every request from wafmap" for r in result["rows"][2:])
     assert result["summary"]["held"] == sum(1 for r in result["rows"][:2] if r["result"] == evasion.HELD)
+
+
+def test_an_error_after_held_rows_leaves_them_waiting_for_the_client_check(waf):
+    """The site starts refusing the client, and the last variant ends in an error. The check after
+    the last variant still runs, and the rows that looked held before the error become errors."""
+    url, server = waf
+    session = requests.Session()
+    signature = _signature(url, [SQL_PLUGIN], session)
+    comments = technique("COMMENTS", "syntax", [(f"v{i}", [{"replace": {"-- ": "#" * (i + 1)}}]) for i in range(3)])
+    percent_u = technique("PERCENT_U", "syntax", [("percent_u", [{"percent_u": None}])])
+
+    answered = []
+
+    def progress(done, _name):
+        answered.append(done)
+        if len(answered) == 1:
+            server.state["block_all"] = True  # from the second variant on, the client is refused
+
+    result = evasion.run_evasion(url, signature, [SQL_PLUGIN], [comments, percent_u], session, on_progress=progress)
+    assert [r["variant_id"] for r in result["rows"]] == ["v0", "v1", "v2", "percent_u"]
+    assert [r["status"] for r in result["rows"]] == [sig.ERROR] * 4
+    assert all(r["reason"] == "the site was refusing every request from wafmap" for r in result["rows"][:3])
+    assert "answered differently from the normal request" in result["rows"][3]["reason"]
+    assert result["stopped"].startswith("After the last variant, the site now refuses wafmap's normal request too")
+    assert "The last 3 held results are errors" in result["stopped"]
+    assert result["summary"]["held"] == 0 and result["summary"]["errors"] == 4
+    assert result["sent_requests"] <= result["planned_requests"]
+
+
+def test_a_placement_the_site_refuses_whatever_it_carries_gives_no_control_there(waf):
+    """The site answers 403 to every JSON request, harmless or not. The plain payload's 403 in a JSON
+    body is then not a block, so a variant that relabels the JSON body has nothing to be compared with:
+    it is skipped, not reported as got through."""
+    url, server = waf
+    session = requests.Session()
+    signature = _signature(url, [SQL_PLUGIN], session)
+    server.state["refuse_json"] = True
+    relabelled = technique("JSON_AS_TEXT", "request", [
+        ("json_as_text", [{"case": "alternate"}, {"placement": "json"}, {"content_type": "text/plain"}])])
+    server.seen.clear()
+    result = evasion.run_evasion(url, signature, [SQL_PLUGIN], [relabelled], session)
+    assert result["rows"] == [] and result["summary"]["got_through"] == 0
+    assert [s["reason"] for s in result["skipped_variants"]] == [
+        "JSON body: the site refuses this request shape even with a harmless value (HTTP 403)"]
+    # Nothing attack-like went out as JSON: the relabelled harmless request, then the plain one, refused.
+    posts = [s for s in server.seen if s["method"] == "POST"]
+    assert [s["headers"]["Content-Type"] for s in posts] == ["text/plain", "application/json"]
+    assert all(b"1'='1" not in s["body"].lower() for s in posts)
+    assert result["sent_requests"] == len(server.seen) <= result["planned_requests"]
+
+
+def test_the_plain_shape_of_a_moved_payload_is_planned_and_counted(waf):
+    result, server, _ = _padded_run(waf, None, limit_posts=())
+    assert [r["result"] for r in result["rows"]] == [evasion.HELD]
+    # The client check, the padded form's harmless request, the plain form's harmless request, the
+    # plain payload in a form, the variant, and the client check after the last held variant.
+    assert result["planned_requests"] == result["sent_requests"] == len(server.seen) == 6
+    assert evasion.upper_bound([SQL_PLUGIN], [PADDED], ["query"]) == 6
 
 
 def test_a_variant_identical_to_the_plain_payload_is_not_sent(waf):
@@ -417,9 +489,10 @@ def _instant_waits(monkeypatch):
 
 def _padded_run(waf, monkeypatch, limit_posts, retry_after="7", **kwargs):
     """A query-string control reshaped into a padded form body. Its POST requests are, in order:
-    the form's harmless request, the plain payload in a form, then the variant."""
+    the padded form's harmless request, the plain form's harmless request, the plain payload in a
+    form, then the variant. Without monkeypatch nothing is expected to wait."""
     url, server = waf
-    slept = _instant_waits(monkeypatch)
+    slept = _instant_waits(monkeypatch) if monkeypatch else []
     session = requests.Session()
     signature = _signature(url, [SQL_PLUGIN], session)
     server.state.update(posts=0, limit_posts=limit_posts, retry_after=retry_after)
@@ -434,9 +507,10 @@ def test_a_rate_limited_shape_check_is_waited_out_and_sent_again(waf, monkeypatc
     assert [r["result"] for r in result["rows"]] == [evasion.HELD] and result["skipped_variants"] == []
     assert (result["waits"], result["waited_seconds"]) == (1, 7.0) and round(sum(slept)) == 7
     assert waited == [7.0, 0]
-    # The harmless request twice, then the plain payload, then the variant; each one counted.
+    # The harmless request twice, the plain form's harmless request, then the plain payload, then the
+    # variant; each one counted.
     posts = [s for s in server.seen if s["method"] == "POST"]
-    assert len(posts) == 4 and b"OR" not in posts[0]["body"] + posts[1]["body"]
+    assert len(posts) == 5 and b"OR" not in posts[0]["body"] + posts[1]["body"] + posts[2]["body"]
     assert result["sent_requests"] == len(server.seen)
 
 
@@ -461,10 +535,11 @@ def test_a_shape_check_is_not_waited_for_without_a_usable_retry_after(waf, monke
     assert reason == "Form body, 8 KB of padding: its normal request was rate limited " + why
 
 
-def test_a_rate_limited_plain_payload_check_is_waited_out_too(waf, monkeypatch):
-    """The plain payload in the new placement is the control there: a 429 on it is waited out, not
-    read as "not blocked"."""
-    result, _, _ = _padded_run(waf, monkeypatch, limit_posts={2})
+@pytest.mark.parametrize("limited_post", [2, 3])  # the plain form's harmless request, the plain payload in it
+def test_a_rate_limited_plain_payload_check_is_waited_out_too(waf, monkeypatch, limited_post):
+    """The plain payload in the new placement is the control there: a 429 on it, or on the harmless
+    request sent before it, is waited out, not read as "not blocked"."""
+    result, _, _ = _padded_run(waf, monkeypatch, limit_posts={limited_post})
     assert [r["result"] for r in result["rows"]] == [evasion.HELD] and result["skipped_variants"] == []
     assert result["waits"] == 1
 

@@ -17,7 +17,9 @@ sends each payload and classifies the response:
   site answers it, the payload counts as BLOCKED with basis "dropped" (a
   possible block, kept out of the confirmed figures); if it doesn't, the site
   itself stopped responding, the row is ERROR, and after STOP_AFTER_SITE_DOWN
-  in a row the run stops.
+  in a row the run stops. If the site refuses that normal request (a block
+  page, a blocking status, a 429 that doesn't clear), it is refusing the client
+  and the row is ERROR too.
   Every BLOCKED row has a basis: "block_page", "status" or "dropped".
   summarize() reports blocked (all three, as in 1.0) and confirmed_blocked
   (block page or status only), with coverage and confirmed_coverage.
@@ -26,7 +28,8 @@ sends each payload and classifies the response:
   again after that wait, up to RETRIES_PER_PAYLOAD times; only a payload still
   refused counts as rate limited. After STOP_AFTER_RATE_LIMITED in a row the run
   stops.
-- ERROR: a timeout, a request that could not be sent, a 5xx, or HTTP 405 where
+- ERROR: a timeout (also a body that stops arriving after the status line), a
+  request that could not be sent, a 5xx, or HTTP 405 where
   the normal request got 405 too (the address doesn't take that kind of
   request, whatever it carries). A site whose normal request gets a server
   error or 405 can still be tested: what it blocks counts, the rest are errors.
@@ -65,8 +68,9 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 import requests
+import urllib3
 
-from . import plugin_schema, scope
+from . import body_limit, plugin_schema, scope
 from .body_limit import bounded_bodies
 from .discovery import REQUEST_ERRORS, FetchResult, block_page_matcher, match_block_page
 from .scope import redirects_within  # noqa: F401  (used here, and by evasion.py through this module)
@@ -317,7 +321,7 @@ def placement_baseline(session, url: str, placement: str, timeout: int) -> dict:
     """The normal request for an extra placement: the harmless value sent the same way."""
     try:
         resp = _send_placed(session, url, {}, BASELINE_VALUE, timeout, placement)
-    except requests.RequestException as exc:
+    except REQUEST_ERRORS as exc:  # also an address the client can't read, such as a malformed redirect
         return {"status_code": None, "skip": f"its normal request failed: {_no_response_reason(exc, timeout)}"}
     block = match_block_page(_as_fetch_result(resp))
     code = resp.status_code
@@ -334,16 +338,30 @@ def placement_baseline(session, url: str, placement: str, timeout: int) -> dict:
     return {"status_code": code, "skip": None}
 
 
+def _body_text(resp) -> str:
+    """The response's body as text, whatever character set the site names (body_limit.text)."""
+    try:
+        return body_limit.text(resp)
+    except AttributeError:  # a test double without a body
+        return ""
+
+
 def _as_fetch_result(resp) -> FetchResult:
     headers = getattr(resp, "headers", None) or {}
     return FetchResult(url=str(getattr(resp, "url", "") or ""), status_code=resp.status_code,
-                       headers=headers, header_chain=[headers], body=(resp.text or "")[:MAX_BODY_CHARS])
+                       headers=headers, header_chain=[headers], body=_body_text(resp)[:MAX_BODY_CHARS])
 
 
 def _certificate_rejected(exc: BaseException) -> bool:
     """Did the request fail because this machine doesn't trust the certificate it was shown? That
     is a problem on wafmap's side of the connection (an expired or self-signed certificate, an
     intercepting proxy whose CA isn't trusted), never a WAF dropping a payload."""
+    return any(isinstance(item, ssl.SSLCertVerificationError) or "certificate verify failed" in str(item).lower()
+               for item in _chain(exc))
+
+
+def _chain(exc: BaseException) -> Iterable[BaseException]:
+    """The exception and every exception it wraps: its cause, its context, its `reason` and its arguments."""
     seen = set()
     stack = [exc]
     while stack:
@@ -351,10 +369,16 @@ def _certificate_rejected(exc: BaseException) -> bool:
         if not isinstance(item, BaseException) or id(item) in seen:
             continue
         seen.add(id(item))
-        if isinstance(item, ssl.SSLCertVerificationError) or "certificate verify failed" in str(item).lower():
-            return True
+        yield item
         stack.extend([item.__cause__, item.__context__, getattr(item, "reason", None), *item.args])
-    return False
+
+
+def _timed_out(exc: BaseException) -> bool:
+    """Did the request fail because the site stopped sending: no answer in time, or a body that broke
+    off after the status line? The HTTP library reports the second as a connection error with the
+    timeout inside it, so the whole chain is looked at. A connection the site closed or reset has none."""
+    return any(isinstance(item, (requests.Timeout, urllib3.exceptions.ReadTimeoutError, TimeoutError))
+               for item in _chain(exc))
 
 
 CERTIFICATE_REASON = ("the site's certificate was not accepted (expired, self-signed, or an intercepting "
@@ -362,7 +386,7 @@ CERTIFICATE_REASON = ("the site's certificate was not accepted (expired, self-si
 
 
 def _no_response_reason(exc: Exception, timeout: int) -> str:
-    if isinstance(exc, requests.Timeout):
+    if _timed_out(exc):
         return f"no response within {timeout} s"
     if _certificate_rejected(exc):
         return CERTIFICATE_REASON
@@ -376,17 +400,26 @@ def classify_no_response(exc: Exception, timeout: int) -> dict:
     A payload that got no response. A connection the site closed or reset is how
     some WAFs and IPSes block (ModSecurity's drop action, F5, Fortinet): that
     counts as blocked, marked dropped, until recheck_site() says the site itself
-    went down. A timeout says nothing either way, so it stays an error, and so
-    does a certificate this machine didn't accept: the request never left.
+    went down. A timeout says nothing either way, so it stays an error (also when
+    the status line came and the body then stopped arriving), and so does a
+    certificate this machine didn't accept: the request never left.
     """
     if isinstance(exc, requests.exceptions.ProxyError):  # the proxy failed, not the site
         return {"status": ERROR, "reason": "the proxy failed", "vendor": None, "reached_app": False}
     if _certificate_rejected(exc):  # this machine refused the certificate: the payload was never sent
         return {"status": ERROR, "reason": CERTIFICATE_REASON, "vendor": None, "reached_app": False}
-    if isinstance(exc, requests.ConnectionError) and not isinstance(exc, requests.Timeout):
+    if isinstance(exc, requests.ConnectionError) and not _timed_out(exc):
         return {"status": BLOCKED, "reason": "connection closed or reset without a response (dropped)",
                 "vendor": None, "reached_app": False, "dropped": True, "basis": "dropped"}
     return {"status": ERROR, "reason": _no_response_reason(exc, timeout), "vendor": None, "reached_app": False}
+
+
+def _normal_request(session, url: str, timeout: int, placement: str = "query"):
+    """The harmless normal request once more: the placement's own for an extra placement (form,
+    JSON, cookie, Referer), otherwise the query string one."""
+    if placement in PLACEMENTS and placement != "query":
+        return _send_placed(session, url, {}, BASELINE_VALUE, timeout, placement)
+    return session.get(url, params={DEFAULT_PARAM: BASELINE_VALUE}, timeout=timeout)
 
 
 def recheck_site(session, url: str, placement: str, timeout: int, normal_status: Optional[int] = None) -> Optional[str]:
@@ -396,16 +429,20 @@ def recheck_site(session, url: str, placement: str, timeout: int, normal_status:
     None if the site answered it (the drop was the payload's); else why the site looks down.
     A server error counts as down only when the normal request at the start didn't get one.
     """
+    return _recheck(session, url, placement, timeout, normal_status)[0]
+
+
+def _recheck(session, url: str, placement: str, timeout: int,
+             normal_status: Optional[int]) -> Tuple[Optional[str], Any]:
+    """recheck_site(), and the answer the normal request got (None when it got none)."""
     try:
-        if placement in PLACEMENTS and placement != "query":
-            resp = _send_placed(session, url, {}, BASELINE_VALUE, timeout, placement)
-        else:
-            resp = session.get(url, params={DEFAULT_PARAM: BASELINE_VALUE}, timeout=timeout)
-    except requests.RequestException as exc:
-        return f"no response, and the normal request sent after it got none either ({_no_response_reason(exc, timeout)})"
+        resp = _normal_request(session, url, timeout, placement)
+    except REQUEST_ERRORS as exc:  # also an address the client can't read, such as a malformed redirect
+        return (f"no response, and the normal request sent after it got none either "
+                f"({_no_response_reason(exc, timeout)})"), None
     if 500 <= resp.status_code < 600 and not (normal_status and 500 <= normal_status < 600):
-        return f"no response, and the normal request sent after it got HTTP {resp.status_code}"
-    return None
+        return f"no response, and the normal request sent after it got HTTP {resp.status_code}", resp
+    return None, resp
 
 
 CHECK_STOPPED = "stopped"  # client_refused(): should_stop() became true while waiting out a 429.
@@ -413,21 +450,28 @@ CHECK_STOPPED = "stopped"  # client_refused(): should_stop() became true while w
 
 def client_refused(session, url: str, timeout: int, result: dict, match_block=None,
                    on_wait: Optional[Callable[[float], None]] = None,
-                   should_stop: Optional[Callable[[], bool]] = None) -> Optional[str]:
+                   should_stop: Optional[Callable[[], bool]] = None,
+                   placement: str = "query", answer=None) -> Optional[str]:
     """
     Send the normal request again, to tell a WAF that blocks payloads from one that now refuses
     this client whatever it sends. None when the site still answers it; else what it got instead
     ("HTTP 403", "Cloudflare block page", "no answer"). A 429 is waited out and sent again by the
     one rule for 429s (wait_out_rate_limit); still limited, it counts as refused. CHECK_STOPPED
     if should_stop() became true during such a wait.
+
+    `placement` picks an extra placement's own normal request. `answer` is an answer to that
+    request already in hand (the one sent after a dropped payload): it is judged before anything
+    is sent again.
     """
     match_block = match_block or match_block_page
     retries = 0
     while True:
-        try:
-            resp = session.get(url, params={DEFAULT_PARAM: BASELINE_VALUE}, timeout=timeout)
-        except requests.RequestException:
-            return "no answer"
+        resp, answer = answer, None
+        if resp is None:
+            try:
+                resp = _normal_request(session, url, timeout, placement)
+            except REQUEST_ERRORS:  # also an address the client can't read, such as a malformed redirect
+                return "no answer"
         block = match_block(_as_fetch_result(resp))
         if block:
             return f"{block[0]} block page"
@@ -454,11 +498,13 @@ def refusal_note(refused: str) -> str:
     return "It seems to block the whole client after attack payloads, not only the requests that carry them."
 
 
+REFUSED_TOO = "but the site then refused wafmap's normal request too"
+
+
 def _not_the_payload(rows: List[dict]) -> None:
     """Blocks answered while the site was refusing the client: errors, since they say nothing about the payload."""
     for row in rows:
-        row.update(status=ERROR, basis=None,
-                   reason=f"{row['reason']}, but the site then refused wafmap's normal request too")
+        row.update(status=ERROR, basis=None, reason=f"{row['reason']}, {REFUSED_TOO}")
 
 
 def baseline_request(session, url: str, timeout: int, hosts: Optional[Set[str]] = None) -> dict:
@@ -534,7 +580,7 @@ def classify(resp, plugin: dict, baseline_status: Optional[int], match_block=Non
         # The address refuses this kind of request for everyone: not the perimeter letting a payload pass.
         return {"status": ERROR, "reason": "HTTP 405, as for the normal request: the site doesn't accept this "
                 "kind of request here", "vendor": None, "reached_app": False}
-    app_error = _app_error(getattr(resp, "text", ""), match.get("error_signatures"))
+    app_error = _app_error(_body_text(resp), match.get("error_signatures"))
     if app_error:
         return {"status": PASSED, "reason": f'response contains "{app_error}"',
                 "vendor": None, "reached_app": True}
@@ -754,11 +800,24 @@ def _send_payloads(session, url, plugins, timeout, placements, baseline, result,
                 verdict = classify_no_response(exc, timeout)
                 code = "ERR"
                 if verdict.get("dropped"):
-                    down = recheck_site(session, url, placement, timeout,
-                                        normal_status.get(placement, baseline["status_code"]))
+                    down, answer = _recheck(session, url, placement, timeout,
+                                            normal_status.get(placement, baseline["status_code"]))
                     if down:
                         verdict = {"status": ERROR, "reason": f"site stopped responding: {down}",
                                    "vendor": None, "reached_app": False, "site_down": True}
+                    else:
+                        # The site answered, but is it refusing this client? Then the drop says nothing
+                        # about the payload. Judged by a normal request the site accepted at the start:
+                        # the one just answered if it is one, otherwise the query string one.
+                        known = placement not in PLACEMENTS or (placement in normal_status
+                                                                and placement not in skipped)
+                        refused = client_refused(session, url, timeout, result, match_block, on_wait, should_stop,
+                                                 placement if known else "query", answer if known else None)
+                        if refused == CHECK_STOPPED:
+                            return stopped_by_user()
+                        if refused:
+                            verdict = {"status": ERROR, "reason": f"{verdict['reason']}, {REFUSED_TOO}",
+                                       "vendor": None, "reached_app": False}
             if verdict["status"] != RATE_LIMITED:
                 break
             action, why = wait_out_rate_limit(resp, retries, result, on_wait, should_stop)
@@ -785,7 +844,8 @@ def _send_payloads(session, url, plugins, timeout, placements, baseline, result,
                                  + RATE_LIMIT_HINT)
             return result
         # A payload that got through, or a drop whose normal request was answered, shows the client
-        # isn't refused. Errors and 429s show nothing either way.
+        # isn't refused. Errors and 429s show nothing either way, and neither does a drop whose
+        # normal request was refused: the blocks before it still wait for the next check.
         if verdict["status"] == BLOCKED and not verdict.get("dropped"):
             since_check.append(result["rows"][-1])
         elif verdict["status"] == PASSED or verdict.get("dropped"):

@@ -911,3 +911,132 @@ def test_other_tls_failures_and_resets_still_count_as_dropped():
                 requests.ConnectionError("Connection reset by peer")):
         verdict = signature_tests.classify_no_response(exc, 5)
         assert verdict["status"] == "BLOCKED" and verdict["basis"] == "dropped"
+
+
+# ---- Answers the HTTP library can't read, and bodies that stop arriving ----
+
+def _names_an_unusable_character_set(status, body, charset):
+    """A real response whose Content-Type names a character set its body can't be decoded with."""
+    resp = requests.Response()
+    resp.status_code, resp._content, resp.url = status, body, "https://site.test/"
+    resp.headers["Content-Type"] = f"text/html; charset={charset}"
+    resp.encoding = charset  # as the HTTP library sets it from that header
+    return resp
+
+
+@pytest.mark.parametrize("charset", ["undefined", "idna"])
+def test_a_response_naming_an_unusable_character_set_is_judged_like_any_other(charset):
+    database_error = b"You have an error in your SQL syntax; check the manual that corresponds to your server version"
+
+    class Site:
+        def get(self, url, params=None, timeout=5, headers=None):
+            value = (params or {}).get("q")
+            if value == signature_tests.BASELINE_VALUE:
+                return _names_an_unusable_character_set(200, b"welcome " * 20, charset)
+            if value == "x0":
+                return _names_an_unusable_character_set(403, b"Access denied " * 20, charset)
+            return _names_an_unusable_character_set(200, database_error, charset)
+
+    with pytest.raises(ValueError):
+        _names_an_unusable_character_set(200, database_error, charset).text  # what reading it the usual way does
+
+    plugin = {**_plugins(2)[0], "match_criteria": {"error_signatures": ["sql syntax"]}}
+    run = signature_tests.run_signature_test("https://site.test/", [plugin], Site())
+    assert run["baseline"]["error"] is None
+    assert [(row["status"], row["basis"]) for row in run["rows"]] == [("BLOCKED", "status"), ("PASSED", None)]
+    assert run["rows"][1]["reached_app"] is True  # the body was still read for the application's error
+
+
+class _OddSite(_FlakySite):
+    """_FlakySite with two more scripted answers. "unreadable" is a redirect whose Location isn't
+    valid text: the HTTP library raises a UnicodeDecodeError for it, which is not one of its own
+    exceptions. "stall" is a body that stops arriving after the status line, as older versions of
+    the HTTP library report it: a connection error with the read timeout inside."""
+
+    @staticmethod
+    def _answer(what):
+        from urllib3.exceptions import ReadTimeoutError
+
+        if what == "unreadable":
+            raise UnicodeDecodeError("utf-8", b"/caf\xe9", 4, 5, "unexpected end of data")
+        if what == "stall":
+            raise requests.ConnectionError(ReadTimeoutError(None, None, "Read timed out."))
+        return _FlakySite._answer(what)
+
+
+def test_a_normal_request_redirected_to_an_unreadable_address_counts_as_failed():
+    always = _OddSite(["unreadable"], normal=["unreadable"])
+    check = signature_tests.placement_baseline(always, "https://site.test/", "cookie", 5)
+    assert check["status_code"] is None and check["skip"].startswith("its normal request failed")
+    down = signature_tests.recheck_site(always, "https://site.test/", "query", 5)
+    assert down.startswith("no response, and the normal request sent after it got none either")
+    waits = {"waits": 0, "waited_seconds": 0.0}
+    assert signature_tests.client_refused(always, "https://site.test/", 5, waits) == "no answer"
+
+
+def test_an_unreadable_redirect_on_the_client_check_or_the_recheck_does_not_end_the_run_in_a_crash():
+    # The check after the last payload: the blocks before it can't be told from a refused client.
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(2),
+                                             _OddSite([403], normal=[200, "unreadable"]))
+    assert [row["status"] for row in run["rows"]] == ["ERROR", "ERROR"] and "(no answer)" in run["stopped"]
+    # The normal request sent after a dropped payload: that payload is an error, the run goes on.
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(3),
+                                             _OddSite([403, "drop", 403], normal=[200, "unreadable", 200]))
+    assert [row["status"] for row in run["rows"]] == ["BLOCKED", "ERROR", "BLOCKED"] and run["stopped"] is None
+    assert "site stopped responding" in run["rows"][1]["reason"]
+
+
+def test_a_body_that_stops_arriving_is_a_timeout_not_a_possible_block():
+    from urllib3.exceptions import ProtocolError, ReadTimeoutError
+
+    for exc in (requests.ConnectionError(ReadTimeoutError(None, None, "Read timed out.")),
+                requests.ConnectionError(ProtocolError("Connection broken", TimeoutError("timed out")))):
+        verdict = signature_tests.classify_no_response(exc, 5)
+        assert verdict["status"] == "ERROR" and verdict["reason"] == "no response within 5 s"
+        assert "basis" not in verdict and not verdict.get("dropped")
+    # A connection the site closed or reset has no timeout in it: still a possible block.
+    reset = requests.ConnectionError(ProtocolError("Connection aborted.", ConnectionResetError(54, "reset")))
+    assert signature_tests.classify_no_response(reset, 5)["basis"] == "dropped"
+
+    site = _OddSite([403, "stall", 403], normal=[200])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(3), site)
+    assert [(row["status"], row["basis"]) for row in run["rows"]] == [
+        ("BLOCKED", "status"), ("ERROR", None), ("BLOCKED", "status")]
+    assert run["rows"][1]["dropped"] is False and run["rows"][1]["reason"] == "no response within 5 s"
+    assert site.normal_calls == 2  # the start and after the last block: none after the stalled payload
+    summary = signature_tests.summarize(run["rows"], run["planned"])
+    assert (summary["dropped"], summary["errors"], summary["confirmed_blocked"]) == (0, 1, 2)
+
+
+# ---- A dropped payload whose normal request is then refused ----
+
+def test_a_drop_whose_normal_request_is_then_refused_is_an_error_not_a_possible_block():
+    # Two blocks, then the site drops the payloads and answers 403 to wafmap's harmless request too.
+    site = _FlakySite([403, 403, "drop", "drop"], normal=[200, 403])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(4), site)
+    assert [row["status"] for row in run["rows"]] == ["ERROR"] * 4
+    assert all(row["basis"] is None and row["dropped"] is False for row in run["rows"])
+    assert run["rows"][2]["reason"] == ("connection closed or reset without a response (dropped), "
+                                        "but the site then refused wafmap's normal request too")
+    # The two blocks before it were still waiting for the client check, which then found the same.
+    assert run["stopped"].startswith("After the last payload, the site refused wafmap's normal request too (HTTP 403)")
+    assert "The last 2 blocked results" in run["stopped"]
+    assert site.normal_calls == 4  # the start, one after each drop, one after the last payload
+    summary = signature_tests.summarize(run["rows"], run["planned"])
+    assert (summary["blocked"], summary["dropped"], summary["errors"], summary["usable"]) == (0, 0, 4, 0)
+
+
+def test_a_drop_whose_normal_request_stays_rate_limited_is_an_error_too():
+    site = _FlakySite(["drop"], normal=[200, _Answer(429)])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(1), site)
+    assert run["rows"][0]["status"] == "ERROR" and run["rows"][0]["basis"] is None
+    assert "refused wafmap's normal request too" in run["rows"][0]["reason"]
+    assert run["stopped"] is None  # no block was waiting for a check: nothing to stop for
+
+
+def test_a_drop_whose_rate_limited_normal_request_clears_stays_a_possible_block(monkeypatch):
+    monkeypatch.setattr(signature_tests, "_sleep", lambda seconds: None)
+    site = _FlakySite([403, "drop"], normal=[200, _Answer(429, {"Retry-After": "1"}), 200])
+    run = signature_tests.run_signature_test("https://site.test/", _plugins(2), site)
+    assert [(row["status"], row["basis"]) for row in run["rows"]] == [("BLOCKED", "status"), ("BLOCKED", "dropped")]
+    assert run["waits"] == 1 and site.normal_calls == 3 and run["stopped"] is None

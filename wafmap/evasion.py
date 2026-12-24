@@ -15,11 +15,14 @@ Order of a run (run_evasion):
 4. wafmap's own normal request again: if the site now refuses it (many WAFs block a client after a
    burst of attack payloads), nothing more is sent, since every variant would look held. The
    same check after every RECHECK_AFTER_HELD variants held in a row; if it fails then, the held rows
-   since the last good check become errors and the phase stops.
+   since the last good check become errors and the phase stops. A variant that got through shows
+   the client isn't refused; an error, a 429 or a dropped connection shows nothing either way, so
+   the held rows before it still wait for the check.
 5. Each request shape (placement, duplicated parameter, content type, padding) gets its own harmless
    normal request first; a shape the site already refuses is skipped with the reason, never counted
    as held. A variant that moves a payload to a placement the signature run didn't use sends the
-   plain payload there first: only a confirmed block there makes it a control.
+   plain payload there first, after that plain shape's own harmless request: only a confirmed block
+   there, in a shape the site doesn't refuse anyway, makes it a control.
 6. Variants are sent byte for byte (exact_send), classified with signature_tests.classify(), with
    its 429 waits, dropped-connection re-check and stop rules. A variant that isn't blocked but got
    a different answer from its normal request (say 400 where the normal request got 200) is an
@@ -40,7 +43,7 @@ from wafmap.body_limit import bounded_bodies
 from wafmap import signature_tests as sig
 from wafmap.plugin_schema import name_key
 
-DEFAULT_MAX_REQUESTS = 500  # a default run against ModSecurity CRS needs about 305
+DEFAULT_MAX_REQUESTS = 500  # a default run against ModSecurity CRS needs about 307
 MAX_REQUESTS = 2000
 RECHECK_AFTER_HELD = 10
 MIN_JUDGED = 10  # fewer answered variants than this: no HIGH/MEDIUM/LOW
@@ -147,6 +150,11 @@ def _shape(rendered: et.Rendered, plugin: dict) -> Tuple:
     own = json.dumps({k: request.get(k) for k in ("header", "multipart", "method", "param", "location")
                       if request.get(k) is not None}, sort_keys=True, default=str) if not sig.movable(plugin) else ""
     return rendered.placement, rendered.duplicate, rendered.content_type, rendered.pad_bytes, own
+
+
+def _plain_shape(placement: str, plugin: dict) -> Tuple:
+    """The request shape a plain payload has once moved to `placement`: nothing else about it changed."""
+    return _shape(et.Rendered(placement=placement, value="", wire=""), plugin)
 
 
 def _normal_version(rendered: et.Rendered) -> et.Rendered:
@@ -256,7 +264,8 @@ def run_evasion(
     plan = _plan(picked, plugins, techniques, by_key, result)
     result["controls"] = len({item["control_id"] for item in plan})
     result["variants_planned"] = len(plan) + len(result["skipped_variants"])
-    shapes = {item["shape"] for item in plan}
+    # A moved plain payload is sent in a shape of its own, which gets its harmless request too.
+    shapes = {item["shape"] for item in plan} | {item["plain_shape"] for item in plan if item["moved_key"]}
     moved = {item["moved_key"] for item in plan if item["moved_key"]}
     planned = 2 + len(shapes) + len(moved) + len(plan) + len(plan) // RECHECK_AFTER_HELD
     result["planned_requests"] = planned
@@ -276,7 +285,8 @@ def run_evasion(
 def _technique_info(technique: dict) -> dict:
     return {"name": str(technique.get("name", "")), "id": sig.plugin_id(technique),
             "version": str(technique["version"]) if technique.get("version") not in (None, "") else None,
-            "source": str(technique.get("_source") or "local"), "family": technique.get("family")}
+            "source": str(technique.get("_source") or "local"), "family": technique.get("family"),
+            "description": " ".join(str(technique.get("description") or "").split())}
 
 
 def _plan(picked, plugins, techniques, by_key, result) -> List[dict]:
@@ -337,7 +347,9 @@ def _plan(picked, plugins, techniques, by_key, result) -> List[dict]:
                         moved_key = (row.get("plugin_id"), row.get("id"), rendered.placement)
                 plan.append({"row": row, "plugin": plugin, "payload": payload, "technique": technique,
                              "variant": variant, "rendered": rendered, "shape": _shape(rendered, plugin),
-                             "moved_key": moved_key, "control_id": _control_id(row)})
+                             "moved_key": moved_key, "control_id": _control_id(row),
+                             "plain_shape": (_plain_shape(rendered.placement, plugin)
+                                             if rendered.placement != sent_in else None)})
     return plan
 
 
@@ -465,6 +477,32 @@ def _send_plan_within(url, session, timeout, delay, plan, result, normal_status,
                             reason="the site was refusing every request from wafmap")
         return refused
 
+    def normal_for(shape: Tuple, rendered: et.Rendered, plugin: dict) -> Optional[dict]:
+        """The harmless request of one request shape, sent once: its status, and why the shape is
+        skipped if it is. None when should_stop() became true while it waited out a 429."""
+        if shape not in normals:
+            normal = _normal_version(rendered)
+            retries = 0
+            while True:
+                sent()
+                check = _shape_check(session, target[0], plugin, normal, timeout, settings, match_block,
+                                     normal_status)
+                limited = check.pop("limited", None)
+                if limited is None:
+                    break
+                # Rate limited: wait and send it again, as for a payload, before giving the shape up.
+                action, why = sig.wait_out_rate_limit(limited, retries, result, on_wait, should_stop)
+                if action == sig.WAIT_STOPPED:
+                    return None
+                if action == sig.WAIT_GAVE_UP:
+                    if why:  # one pair of brackets: "... 600 s (wafmap waits at most 30 s)" loses its own
+                        why = why.replace(" (", "; ").rstrip(")")
+                        check["skip"] = f"its normal request was rate limited ({why})"
+                    break
+                retries += 1
+            normals[shape] = check
+        return normals[shape]
+
     refused = client_check()
     if refused:
         return _not_run(result, refused[0].upper() + refused[1:])
@@ -477,28 +515,9 @@ def _send_plan_within(url, session, timeout, delay, plan, result, normal_status,
             skip = {"technique": str(item["technique"].get("name", "")),
                     "variant_id": str(item["variant"].get("id", "")), "control_id": item["control_id"]}
             # The request shape's own normal request, once.
-            if item["shape"] not in normals:
-                normal = _normal_version(rendered)
-                retries = 0
-                while True:
-                    sent()
-                    check = _shape_check(session, target[0], plugin, normal, timeout, settings, match_block,
-                                         normal_status)
-                    limited = check.pop("limited", None)
-                    if limited is None:
-                        break
-                    # Rate limited: wait and send it again, as for a payload, before giving the shape up.
-                    action, why = sig.wait_out_rate_limit(limited, retries, result, on_wait, should_stop)
-                    if action == sig.WAIT_STOPPED:
-                        return stopped_by_user()
-                    if action == sig.WAIT_GAVE_UP:
-                        if why:  # one pair of brackets: "... 600 s (wafmap waits at most 30 s)" loses its own
-                            why = why.replace(" (", "; ").rstrip(")")
-                            check["skip"] = f"its normal request was rate limited ({why})"
-                        break
-                    retries += 1
-                normals[item["shape"]] = check
-            shape = normals[item["shape"]]
+            shape = normal_for(item["shape"], rendered, plugin)
+            if shape is None:
+                return stopped_by_user()
             if shape["skip"]:
                 result["skipped_variants"].append({**skip, "reason": f"{_shape_words(rendered)}: {shape['skip']}"})
                 continue
@@ -507,13 +526,22 @@ def _send_plan_within(url, session, timeout, delay, plan, result, normal_status,
                 if item["moved_key"] not in moved:
                     plain = et.render(str(item["payload"].get("payload", "")), [{"placement": rendered.placement}],
                                       "query")
+                    # The plain payload's own shape gets its harmless request first: a site that
+                    # refuses every request of that shape hasn't blocked the payload there.
+                    plain_shape = normal_for(item["plain_shape"], plain, plugin)
+                    if plain_shape is None:
+                        return stopped_by_user()
+                    if plain_shape["skip"]:
+                        moved[item["moved_key"]] = f"{_shape_words(plain)}: {plain_shape['skip']}"
+                        result["skipped_variants"].append({**skip, "reason": moved[item["moved_key"]]})
+                        continue
                     retries = 0
                     while True:
                         sent()
                         try:
                             _, verdict, resp = _classify_sent(
                                 lambda: _send_one(session, target[0], plugin, plain, timeout, settings), plugin,
-                                shape["status_code"], timeout, match_block, lambda: None)
+                                plain_shape["status_code"], timeout, match_block, lambda: None)
                         except _CantSendExactly as exc:
                             verdict, resp = {"status": sig.ERROR, "reason": str(exc)}, None
                         if verdict["status"] != sig.RATE_LIMITED or resp is None:
@@ -577,10 +605,12 @@ def _send_plan_within(url, session, timeout, delay, plan, result, normal_status,
                 result["stopped"] = (f"Stopped early: {sig.STOP_AFTER_RATE_LIMITED} responses in a row were HTTP 429. "
                                      f"Sent {len(result['rows'])} of {len(plan)} variants. " + sig.RATE_LIMIT_HINT)
                 break
+            # A variant that got through shows the client isn't refused. Errors, 429s and dropped
+            # connections show nothing either way: the held rows before them still wait for the check.
             if row["result"] == HELD:
                 held_in_a_row += 1
                 since_check.append(row)
-            else:
+            elif row["result"] == GOT_THROUGH:
                 held_in_a_row, since_check = 0, []
             if held_in_a_row >= RECHECK_AFTER_HELD:
                 refused = recheck_held(since_check)
@@ -769,9 +799,10 @@ def upper_bound(plugins: List[dict], techniques: List[dict], placements: List[st
         variants = sum(largest.values())
     else:
         variants = len(plan)
-    shapes = {item["shape"] for item in plan}
     # A moved payload's plain request is needed whenever the signature run didn't send it there
-    # (that placement skipped, say): counted for every moved variant's payload and placement.
+    # (that placement skipped, say): counted for every moved variant's payload and placement, and
+    # so is the harmless request of the shape that plain request has.
+    shapes = {item["shape"] for item in plan} | {item["plain_shape"] for item in plan if item["plain_shape"]}
     moved = {(item["row"]["plugin_id"], item["row"]["id"], item["rendered"].placement) for item in plan
              if item["rendered"].placement != item["row"]["placement"]}
     count = 2 + len(shapes) + len(moved) + variants + variants // RECHECK_AFTER_HELD

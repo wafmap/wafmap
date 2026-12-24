@@ -298,6 +298,30 @@ def test_a_response_the_client_cannot_read_mid_burst_counts_as_no_answer(monkeyp
     assert summary["statuses"] == {"200": 6, "ERR": 3}
 
 
+def _names_no_usable_character_set(status, body=b"Access denied"):
+    """A real response whose Content-Type names a character set no text can be decoded with."""
+    resp = requests.Response()
+    resp.status_code, resp._content, resp.url = status, body, "https://example.com"
+    resp.headers["Content-Type"] = "text/html; charset=undefined"
+    resp.encoding = "undefined"  # as the HTTP library sets it from that header
+    return resp
+
+
+def test_a_response_naming_an_unusable_character_set_is_still_counted(monkeypatch):
+    class OddCharset(_FakeSession):
+        def request(self, method, url, timeout=5, allow_redirects=True):
+            fake = super().request(method, url, timeout, allow_redirects)
+            return _names_no_usable_character_set(fake.status_code)
+
+    with pytest.raises(ValueError):
+        _names_no_usable_character_set(200).text  # what reading it the usual way does
+
+    summary = _run(monkeypatch, OddCharset([200, 200, 403]), rps=50)
+    assert summary["error"] is None and summary["first_status"] == 200
+    assert summary["statuses"].get("ERR") is None  # every answer was read: none was lost as "no answer"
+    assert summary["limited_from_request"] == 3 and summary["limited_first_by"] == "HTTP 403"
+
+
 def test_rate_limiter_stops_when_asked(monkeypatch):
     session = _FakeSession([200])
     asked = {"n": 0}
@@ -324,6 +348,8 @@ def test_estimate_limit_reads_the_burst_and_retry_after():
     assert with_retry("10") == ("About 5 requests per 10 s (about 0.5 requests/s), "
                                 "if the limit resets in the 10 s the site's Retry-After gives")
     assert "(about 1.7 requests/s)" in with_retry("3")
+    assert "About 5 requests per 5 s (about 1 request/s), " in with_retry("5")  # one is "request", not "requests"
+    assert "(about 2.5 requests/s)" in with_retry("2")
     assert "(about 0.083 requests/s)" in with_retry("60")
     # No Retry-After in seconds (missing, an HTTP date, or made up): no rate, only what was allowed.
     no_rate = "At least 5 requests in 0.5 s were allowed; the rate can't be measured from one burst"

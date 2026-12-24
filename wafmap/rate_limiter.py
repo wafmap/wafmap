@@ -38,7 +38,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
-from . import scope
+from . import body_limit, scope
 from .body_limit import bounded_bodies
 from .discovery import REQUEST_ERRORS, FetchResult, block_page_matcher, describe_request_error
 
@@ -122,7 +122,9 @@ def estimate_limit(summary: dict) -> Optional[str]:
     # ASCII digits only: str.isdigit() also accepts characters like "²" that int() rejects.
     if re.fullmatch(r"[0-9]{1,9}", retry) and int(retry) > 0:
         period = int(retry)
-        return (f"About {allowed} {requests_word} per {period} s (about {_rate(allowed / period)} requests/s), "
+        rate = _rate(allowed / period)
+        per_second = "request/s" if rate == "1" else "requests/s"
+        return (f"About {allowed} {requests_word} per {period} s (about {rate} {per_second}), "
                 f"if the limit resets in the {period} s the site's Retry-After gives")
     seconds = float(summary.get("limited_after_seconds") or 0)
     return (f"At least {allowed} {requests_word} in {seconds:.1f} s were allowed; "
@@ -150,9 +152,12 @@ RATE_LIMIT_USER_AGENT = _identifying_user_agent()
 
 def _fetch_result(resp) -> FetchResult:
     headers = getattr(resp, "headers", None) or {}
+    try:
+        body = body_limit.text(resp)  # whatever character set the site names
+    except AttributeError:  # a test double without a body
+        body = ""
     return FetchResult(url=str(getattr(resp, "url", "") or ""), status_code=resp.status_code,
-                       headers=headers, header_chain=[headers],
-                       body=(getattr(resp, "text", "") or "")[:MAX_BODY_CHARS])
+                       headers=headers, header_chain=[headers], body=body[:MAX_BODY_CHARS])
 
 
 def _first_request(session, url: str, method: str, timeout: int, match_block) -> dict:
