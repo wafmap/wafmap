@@ -432,26 +432,49 @@ def test_a_header_whose_name_is_not_a_credentials_keeps_its_value():
 
 
 def test_a_mistyped_header_line_is_not_repeated_in_the_error():
+    # A line pasted wrongly is often the credential itself: it is named by its number.
+    for lines, said in ((["X-A: 1", "Authorization Bearer TopSecretBearer123"], "(extra header 2 has no colon)."),
+                        (["TopSecretBearer123"], "(extra header 1 has no colon)."),
+                        (["X-Api-Key=TopSecretKey1234567"], "(extra header 1 has no colon)."),
+                        ([": TopSecretBearer123"], "(extra header 1 has no name before its colon).")):
+        with pytest.raises(RequestOptionError) as refused:
+            build(lines)
+        assert str(refused.value) == 'Write each extra header as "Name: value" ' + said
     with pytest.raises(RequestOptionError) as refused:
-        build("Authorization Bearer TopSecretBearer123")
-    assert str(refused.value) == 'Write each extra header as "Name: value" (the line starting "Authorization" has no colon).'
-    with pytest.raises(RequestOptionError) as refused:
-        build("X-Api-Key=TopSecretKey1234567")
-    assert "TopSecret" not in str(refused.value) and 'starting "X-Api-Key"' in str(refused.value)
-    with pytest.raises(RequestOptionError, match=r'^Write each extra header as "Name: value"\.$'):
-        build(": value")
+        build("Authorization Bearer TopSecretBearer123: x")
+    assert "TopSecret" not in str(refused.value) and "extra header 1 is not a valid header name" in str(refused.value)
 
 
-@pytest.mark.parametrize("url, shown", [
-    ("http://user:p@ss@host.test/x?e=a@b", "http://host.test/x?e=a@b"), ("user:pw@host.test/path", "host.test/path"),
-    ("https://host.test/p@th", "https://host.test/p@th"), ("host.test/p@th?x=1", "host.test/p@th?x=1"),
-    ("HTTP://U:P@[::1]:80/", "HTTP://[::1]:80/"), ("", "")])
-def test_a_url_is_written_without_the_credentials_in_it(url, shown):
-    from wafmap.request_options import without_userinfo
-    assert without_userinfo(url) == shown
+@pytest.mark.parametrize("url, without, shown", [
+    ("http://user:p@ss@host.test/x", "http://host.test/x", "http://host.test/x"),
+    ("user:pw@host.test/path", "host.test/path", "host.test/path"),
+    ("  http://user:Secretpw123@host.test/ ", "http://host.test/", "http://host.test/"),
+    ("http://user:Secret pw123@host.test/", "http://host.test/", "http://host.test/"),
+    ("HTTP://U:P@[::1]:80/", "HTTP://[::1]:80/", "HTTP://[::1]:80/"),
+    ("https://host.test/path", "https://host.test/path", "https://host.test/path"),
+    # An "@" after the path starts can be a password with a "/" in it: such an address is not repeated.
+    ("http://user:Secret/pw123@host.test/", "http://user:Secret/pw123@host.test/", ""),
+    ("https://host.test/?email=a@b", "https://host.test/?email=a@b", ""),
+    ("", "", "")])
+def test_a_url_is_written_without_the_credentials_in_it(url, without, shown):
+    from wafmap.request_options import shown_address, without_userinfo
+    assert without_userinfo(url) == without and shown_address(url) == shown
+
+
+@pytest.mark.parametrize("url, result, shown", [
+    # An address the URL parser refuses: what stands before its last "@" is taken for the credentials.
+    ("http://user:Secretpw123@[::1/", "target http://user:Secretpw123@[::1/, Secretpw123", "target http://[::1/, (not shown)"),
+    # A password with a "/" in it is read as a host and a port that is no number.
+    ("http://user:Secret/pw123@host.test/", "http://user:Secret/pw123@host.test/ Secret/pw123", "http://host.test/ (not shown)"),
+    ("  http://user:Secretpw123@host.test/x", "http://user:Secretpw123@host.test/x", "http://host.test/x"),
+])
+def test_credentials_in_an_address_that_cannot_be_read_are_still_taken_out(url, result, shown):
+    assert build().private(url).clean(result) == shown
 
 
 def test_an_address_that_cannot_be_read_is_named_without_its_password():
     for exc in (requests.exceptions.InvalidURL("bad"), ValueError("bad")):
         said = describe_request_error(exc, "http://user:Secretpw123@[::1/", 5)
         assert said == "http://[::1/ is not a valid URL or hostname."
+    said = describe_request_error(requests.exceptions.InvalidURL("bad"), "http://user:Secret/pw123@host.test:x/", 5)
+    assert said == "The target is not a valid URL or hostname."

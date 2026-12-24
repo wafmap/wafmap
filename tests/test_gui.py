@@ -1229,11 +1229,14 @@ def test_gui_terminal_line_for_a_failed_run_leaves_out_the_url_password(monkeypa
 
     monkeypatch.setattr(gui, "run_signature_test", fails)
     client = create_app().test_client()
-    for typed in ("http://user:Secretpw123@example.com/", "user:Secretpw123@example.com"):
-        job = client.post("/api/jobs", json={"command": "test", "url": typed, "confirmed": True}).get_json()
+    typed = ("http://user:Secretpw123@example.com/", "user:Secretpw123@example.com", "  http://user:Secretpw123@example.com/",
+             "http://user:Secret pw123@example.com/", "http://user:Secretpw123/x@example.com/")
+    for url in typed:
+        job = client.post("/api/jobs", json={"command": "test", "url": url, "confirmed": True}).get_json()
         assert _wait(client, job["id"])["state"] == "failed"
     err = capsys.readouterr().err
-    assert err.count("Signature test of ") == 2 and "example.com" in err and "Secretpw123" not in err
+    assert err.count("Signature test of ") == len(typed) and "Secret" not in err
+    assert err.count("example.com") == 4 and err.count("Signature test of the site failed") == 1
 
 
 def test_gui_mistyped_header_is_not_echoed_to_the_page_or_the_terminal(capsys):

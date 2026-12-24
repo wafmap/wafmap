@@ -107,10 +107,24 @@ def _echoed_forms(value: str) -> Set[str]:
     return forms
 
 
+# "user:password@" at the start of an address: everything up to the last "@" before the path.
+_USERINFO = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.-]*://)?)([^/?#]*)@")
+# In an address that can't be read at all: everything up to its last "@".
+_ANY_USERINFO = re.compile(r"^((?:[A-Za-z][A-Za-z0-9+.-]*://)?)(.*)@", re.DOTALL)
+
+
 def without_userinfo(url: str) -> str:
     """The URL without a user name and password written into it (http://user:password@host/, or the
-    same typed without its scheme), for a message or a log line."""
-    return re.sub(r"^((?:[A-Za-z][A-Za-z0-9+.-]*://)?)[^/?#\s]*@", r"\1", url)
+    same typed without its scheme, with spaces around it or inside the password)."""
+    return _USERINFO.sub(r"\1", (url or "").strip())
+
+
+def shown_address(url: str) -> str:
+    """The URL as a message or a log line may repeat it: without_userinfo(), or nothing at all when
+    an "@" is still in it. A password with a "/" in it (http://user:pass/word@host/) is not where a
+    URL keeps its credentials, so it can't be told from a path: the caller then names no address."""
+    shown = without_userinfo(url)
+    return "" if "@" in shown else shown
 
 
 class Private:
@@ -134,17 +148,23 @@ class Private:
             if _CREDENTIAL_HEADER.search(name):
                 values += [value, value.rpartition(" ")[2]]  # "Bearer TOKEN": the token alone too
         self._userinfo: List[str] = []
+        url = (url or "").strip()
         try:
-            parts = urlsplit(url or "")
+            parts = urlsplit(url)
             username, password = parts.username, parts.password
+            parts.port  # not a number: "user:pass/word@host", which is read as a host and a port
+            raw = parts.netloc.rpartition("@")[0]
         except ValueError:
-            parts, username, password = None, None, None
+            # An address that can't be read is still repeated in the run's error, so its credentials
+            # are found by eye: whatever stands before its last "@" is taken for "user:password".
+            found = _ANY_USERINFO.match(url)
+            raw = found.group(2) if found else ""
+            username, _, password = raw.partition(":")
         forms: Set[str] = set()
         # With no password a long user name is the credential (http://TOKEN@host/, http://KEY:@host/);
         # a short one ("admin@") is only a name and stays.
         credential = password or (username if len(username or "") >= PRIVATE_MIN_CHARS else None)
         if credential:
-            raw = parts.netloc.rpartition("@")[0]
             # As typed, and as the HTTP client rewrites it (it re-quotes the URL it reports back).
             self._userinfo = sorted({raw + "@", requote_uri(raw) + "@"}, key=len, reverse=True)
             values.append(credential)
@@ -286,19 +306,20 @@ def parse_headers(headers: Union[None, str, Iterable[str]], user_agent_hint: str
     if len(lines) > MAX_HEADERS:
         raise RequestOptionError(f"At most {MAX_HEADERS} extra headers.")
     parsed: Dict[str, str] = {}
-    for line in lines:
+    for number, line in enumerate(lines, 1):
+        # A line that is refused for its form is named by its number, never repeated: a line pasted
+        # wrongly is often the credential itself ("Authorization Bearer TOKEN", or the token alone).
         if _CONTROL.search(line):
             raise RequestOptionError("Extra headers can't contain line breaks or control characters.")
         _sendable(line, "An extra header")
         name, colon, value = line.partition(":")
         name, value = name.strip(), value.strip()
         if not colon or not name:
-            # Only the start of the line is repeated: what follows may be a credential.
-            start = re.match(r"[A-Za-z0-9-]{0,40}", line.strip()).group()
-            raise RequestOptionError('Write each extra header as "Name: value"'
-                                     + (f' (the line starting "{start}" has no colon).' if start else "."))
+            raise RequestOptionError(f'Write each extra header as "Name: value" (extra header {number} has no '
+                                     + ("colon)." if not colon else "name before its colon)."))
         if not _TOKEN.match(name) or len(name) > MAX_NAME:
-            raise RequestOptionError(f'"{name[:60]}" is not a valid header name.')
+            raise RequestOptionError(f"The name of extra header {number} is not a valid header name: "
+                                     "use letters, digits and hyphens, without spaces.")
         if len(value) > MAX_VALUE:
             raise RequestOptionError(f"The {name} header is longer than {MAX_VALUE} characters.")
         lowered = name.lower()

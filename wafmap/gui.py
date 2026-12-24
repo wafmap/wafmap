@@ -34,7 +34,7 @@ from .discovery import (
 )
 from .rate_limiter import MAX_RPS, MAX_RUNTIME_SECONDS, RATE_LIMIT_USER_AGENT, test_rate_limiter
 from .request_options import (RequestOptionError, RequestOptions, build as build_request_options, check_user_agent,
-                              without_userinfo)
+                              shown_address)
 from .report import client_ja4, json_document, now_timestamp, render_html_report
 from . import signature_tests as sigtest
 from . import evasion
@@ -1814,6 +1814,12 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def _logged_address(payload: Dict[str, Any]) -> str:
+    """The site a run was for, as the terminal names it: the address the run used (normalize_url),
+    without any user name and password in it."""
+    return shown_address(normalize_url(str(payload.get("url", "")).strip())) or "the site"
+
+
 def _say_the_page_left(result: Dict[str, Any]) -> None:
     """Reword a signature result's "Stopped by you" notes (and its Evasion section's) for a run that
     nobody stopped: wafmap ended it because the page no longer asked for progress."""
@@ -2110,7 +2116,7 @@ def create_app(allow_any_host: bool = False, token: Optional[str] = None, assume
                     job.state, job.error = "failed", body.get("error")
                     label = "Signature test" if command == "test" else "Rate-limit test"
                     log_problem("error" if status >= 500 else "warning",
-                                f"{label} of {without_userinfo(str(payload.get('url', '?')))} failed: {job.error}")
+                                f"{label} of {_logged_address(payload)} failed: {job.error}")
                 elif job.stop_requested.is_set():
                     if job.abandoned:
                         _say_the_page_left(body)
