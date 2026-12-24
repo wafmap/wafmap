@@ -2,15 +2,16 @@
 """HTML and JSON reports. Each HTML report is one self-contained file: the logo is inline SVG,
 the fonts are the reader's own, and nothing is fetched when it opens."""
 import json
+import os
 import re
 from datetime import datetime
 from functools import lru_cache
 from html import escape
 from importlib import resources
-from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from . import WEBSITE_URL, __version__, tls_fingerprint
+from .body_limit import clean_text
 from .discovery import vendor_label
 from .ui import INVISIBLE
 
@@ -161,9 +162,28 @@ def _logo() -> str:
     return opening + ">" + rest
 
 
+def save_text(output_path: str, text: str) -> None:
+    """Write a report's text as UTF-8. The whole text is ready before the file is opened, and a
+    file that could only be written in part is taken away again, so a report that can't be saved
+    never leaves an empty or cut-off file behind. The error is the caller's to report."""
+    content = clean_text(text).encode("utf-8")
+    opened = False
+    try:
+        with open(output_path, "wb") as fh:
+            opened = True
+            fh.write(content)
+    except OSError:
+        if opened and os.path.isfile(output_path) and not os.path.islink(output_path):
+            try:
+                os.remove(output_path)
+            except OSError:
+                pass
+        raise
+
+
 def generate_html_report(data: Dict[str, Any], output_path: str) -> None:
     """Write the HTML report for `data` to output_path."""
-    Path(output_path).write_text(render_html_report(data), encoding="utf-8")
+    save_text(output_path, render_html_report(data))
 
 
 def render_html_report(data: Dict[str, Any]) -> str:
@@ -178,9 +198,10 @@ def render_html_report(data: Dict[str, Any]) -> str:
         kind, content = "wafmap report", f'<section class="intro"><pre>{_e(json.dumps(data, indent=2))}</pre></section>'
     stamp = _when(data.get("timestamp"))
     title = f"wafmap {kind.lower()}: {data.get('target', '')}"
-    return HTML_TEMPLATE.format(title=_e(title), style=_STYLE, logo=_logo(), kind=_e(kind),
-                                timestamp=_e(stamp), content=content, version=_e(__version__),
-                                website_url=_e(WEBSITE_URL), website_host=_e(WEBSITE_URL.split("://", 1)[1]))
+    # Half of a surrogate pair in the site's text can't be written to a file or sent to a browser.
+    return clean_text(HTML_TEMPLATE.format(
+        title=_e(title), style=_STYLE, logo=_logo(), kind=_e(kind), timestamp=_e(stamp), content=content,
+        version=_e(__version__), website_url=_e(WEBSITE_URL), website_host=_e(WEBSITE_URL.split("://", 1)[1])))
 
 
 def _e(value: Any) -> str:
@@ -257,9 +278,21 @@ def client_ja4(data: dict) -> Optional[str]:
     return None
 
 
+def _whole_characters(value: Any) -> Any:
+    """`value` with half surrogate pairs replaced in every text it holds. JSON would write one as an
+    escape that many readers refuse."""
+    if isinstance(value, str):
+        return clean_text(value)
+    if isinstance(value, dict):
+        return {_whole_characters(key): _whole_characters(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_whole_characters(item) for item in value]
+    return value
+
+
 def json_document(data: Dict[str, Any]) -> Dict[str, Any]:
     """A JSON report as a dict: `wafmap_version` first, the result, then `client_ja4` when there is one."""
-    document = {"wafmap_version": __version__, **data}
+    document = {"wafmap_version": __version__, **_whole_characters(data)}
     fingerprint = client_ja4(data)
     if fingerprint:
         document.pop("client_ja4", None)  # a result that already carries it: still the last key
@@ -735,6 +768,9 @@ def _rate_headline(summary: Dict[str, Any]) -> Tuple[str, str, str]:
     if summary.get("all_failed"):
         return (f"Nothing measured. All {received} requests failed or timed out.", "caution",
                 "Check the address, or try a longer timeout.")
+    if summary.get("stopped_by_user") and not received:
+        return ("Nothing measured. You stopped the run before any request of the burst was answered.", "caution",
+                "Run it again to see whether the site limits this rate.")
     if summary.get("rate_limit_detected"):
         start = summary.get("limited_from_request")
         head = (f"Rate limited from request {start}, about {float(summary.get('limited_after_seconds') or 0):.1f} s in."
@@ -814,8 +850,11 @@ def _generate_rate_limit_html(data: Dict[str, Any]) -> str:
     if guess or notes:
         html += "<section>"
         if guess:
+            # "About 9 requests per 10 s (about 0.9 requests/s), if the limit resets ...": the first
+            # part is the large line; the rate in brackets and what follows it go underneath.
             main, _, rest = str(guess).partition(" (")
-            sub = rest.rstrip(".").rstrip(")") if rest else ""
+            inside, _, after = rest.partition(")")
+            sub = (inside + after).rstrip(".")
             html += ('<div class="estimate"><div><div class="label blocked" style="font-weight:600">Estimated limit</div>'
                      f'<div class="big">{_e(main.rstrip("."))}</div>'
                      + (f'<div class="muted" style="margin-top:4px">{_e(sub[:1].upper() + sub[1:])}.</div>' if sub else "")
@@ -863,4 +902,4 @@ def _generate_rate_limit_html(data: Dict[str, Any]) -> str:
 
 def generate_json_report(data: Dict[str, Any], output_path: str) -> None:
     """Write a JSON report. `wafmap_version` (first key) says which wafmap wrote it."""
-    Path(output_path).write_text(json.dumps(json_document(data), indent=2), encoding="utf-8")
+    save_text(output_path, json.dumps(json_document(data), indent=2))

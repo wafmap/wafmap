@@ -325,3 +325,49 @@ def test_a_run_with_nothing_private_is_left_as_it_is():
     data = {"target": "https://example.com/", "headers": {"Set-Cookie": "a=b"}}
     assert build().private("https://example.com/").clean(data) is data
     assert build().private("https://user@example.com/").clean("https://user@example.com/") == "https://user@example.com/"
+
+
+def test_a_proxy_address_that_cannot_be_read_is_refused_with_a_reason():
+    for bad in ("http://[::1", "[::1", "http://\u2100.example:8080"):
+        with pytest.raises(RequestOptionError, match="proxy"):
+            parse_proxy(bad)
+    assert parse_proxy("http://[::1]:8080") == "http://[::1]:8080"
+
+
+@pytest.mark.parametrize("command", [["discover"], ["signatures", "-y"], ["rate-limit", "-y"]])
+def test_cli_refuses_a_proxy_address_that_cannot_be_read(site, command):
+    url, seen = site
+    result = CliRunner().invoke(_cli(), [*command, url, "--proxy", "http://[::1"])
+    assert result.exit_code == 2 and result.exception.__class__ is SystemExit, result.output
+    assert "The proxy address isn't valid" in result.output and "Traceback" not in result.output
+    assert seen == []
+
+
+def test_cli_plugins_update_refuses_a_proxy_address_that_cannot_be_read(monkeypatch):
+    from wafmap import updates
+
+    def never(*args, **kwargs):
+        raise AssertionError("nothing is fetched")
+
+    monkeypatch.setattr(updates, "fetch_index", never)
+    result = CliRunner().invoke(_cli(), ["plugins", "update", "--check", "--proxy", "http://[::1"])
+    assert result.exit_code == 2 and "The proxy address isn't valid" in result.output
+
+
+@pytest.mark.parametrize("command", [["discover"], ["signatures", "-y"]])
+@pytest.mark.parametrize("user_agent, reason", [
+    ("bot \u2013 test", "The User-Agent has a character HTTP headers can't carry"),
+    ("bot\r\nX-Injected: 1", "The User-Agent has a control character or a line break"),
+])
+def test_cli_refuses_a_user_agent_http_cannot_carry_before_sending_anything(site, command, user_agent, reason):
+    url, seen = site
+    result = CliRunner().invoke(_cli(), [*command, url, "-u", user_agent])
+    assert result.exit_code == 2 and reason in result.output
+    assert seen == []
+
+
+def test_cli_still_takes_an_ordinary_or_random_user_agent(site):
+    url, seen = site
+    for user_agent in ("Mozilla/5.0 (caf\u00e9)", "random"):
+        assert CliRunner().invoke(_cli(), ["discover", url, "-u", user_agent]).exit_code == 0
+    assert len(seen) == 2 and seen[0]["headers"]["User-Agent"] == "Mozilla/5.0 (caf\u00e9)"

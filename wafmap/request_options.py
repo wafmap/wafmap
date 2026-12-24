@@ -213,6 +213,18 @@ def _sendable(text: str, what: str) -> None:
                                      "Encode the value the way the site expects it, for example percent-encoded.")
 
 
+def check_user_agent(value: Optional[str]) -> None:
+    """Refuse a User-Agent the HTTP client can't send, with a reason, before the run starts.
+
+    `random` and an empty value are for the caller to handle; they pass here.
+    """
+    if not value:
+        return
+    if _CONTROL.search(value):
+        raise RequestOptionError("The User-Agent has a control character or a line break.")
+    _sendable(value, "The User-Agent")
+
+
 def parse_headers(headers: Union[None, str, Iterable[str]], user_agent_hint: str = "") -> Dict[str, str]:
     """'Name: value' lines (or a list of them) as a dict, checked so nothing can be injected."""
     lines = _lines(headers)
@@ -273,7 +285,11 @@ def parse_proxy(proxy: Optional[str]) -> Optional[str]:
         raise RequestOptionError("The proxy address can't contain spaces or control characters.")
     if "://" not in proxy:
         proxy = "http://" + proxy
-    parts = urlsplit(proxy)
+    try:
+        parts = urlsplit(proxy)
+    except ValueError:  # an address that can't be read, such as http://[::1
+        raise RequestOptionError("The proxy address isn't valid. Give the proxy as http://HOST:PORT, "
+                                 "for example http://127.0.0.1:8080.") from None
     if parts.scheme.startswith("socks"):
         raise RequestOptionError("SOCKS proxies aren't supported. Use an HTTP proxy, such as Burp or ZAP "
                                  "(http://127.0.0.1:8080).")

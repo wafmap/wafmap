@@ -385,3 +385,25 @@ def test_signatures_delay_is_checked_and_shown_before_sending(monkeypatch):
     cancelled = _run(monkeypatch, _attack_plugins(), session, "--delay", "2", input="n\n")
     assert "go 2 s apart, so this takes at least" in cancelled.output
     assert session.calls == []
+
+
+def test_signatures_prints_plugin_text_without_escape_sequences(monkeypatch):
+    """A plugin file's own text (a local folder's too) can't rewrite the terminal or reorder a line."""
+    plugins = [{"name": "ODD\x1b[2J\x1b]0;title\x07\u202eNAME", "cwe": "Odd\x1b[2J weakness",
+                "cve": "CVE-2026-1\x1b[2J", "payloads": [{"id": "one", "payload": "plain-payload"}]}]
+    cli_module = _import_cli_module(monkeypatch)
+    monkeypatch.setattr(cli_module, "load_attack_plugins", lambda: plugins)
+    monkeypatch.setattr(cli_module, "get_session", lambda: _Session(lambda url, params, headers: _FakeResponse(200)))
+
+    shown = CliRunner().invoke(cli_module.cli, ["signatures", "https://example.com", "--yes", "-v"], color=True)
+    refused = CliRunner().invoke(cli_module.cli, ["signatures", "https://example.com", "--yes",
+                                                  "--only", "NOPE\x1b[2J"], color=True)
+
+    assert shown.exit_code == 0, shown.output
+    line = next(l for l in shown.output.splitlines() if "plain-payload" in l)
+    assert "ODD[2J]0;titleNAME" in line and "Odd[2J weakness" in line and "CVE-2026-1[2J" in line
+    assert refused.exit_code == 2 and "Unknown attack category for --only: NOPE[2J." in refused.output
+    assert "Choose from: ODD[2J]0;titleNAME." in refused.output
+    for output in (shown.output, refused.output):
+        assert "\x1b[2J" not in output and "\x1b]0;" not in output
+        assert "\x07" not in output and "\u202e" not in output

@@ -326,3 +326,45 @@ def test_rate_limit_run_stopped_with_ctrl_c_shows_and_saves_what_it_measured(mon
     assert "over 20 s" not in output and "Aborted" not in output
     assert "Stopped by you: 14 of 100 requests were sent." in output
     assert json.loads(out.read_text(encoding="utf-8"))["summary"]["stopped_by_user"] is True
+
+
+def test_rate_limit_run_stopped_before_the_burst_got_an_answer_gives_no_verdict(monkeypatch, tmp_path):
+    cli_module = _import_cli_module(monkeypatch)
+    monkeypatch.setattr(cli_module, "test_rate_limiter", lambda **kwargs: {
+        "error": None, "rps": 5, "window_seconds": 2, "total_requests": 10, "requests_sent": 0,
+        "responses_received": 0, "statuses": {}, "rate_limit_detected": False, "stopped_by_user": True,
+        "duration_seconds": 0.0, "throughput_rps": 0.0, "first_status": 200})
+    html = tmp_path / "r.html"
+
+    result = CliRunner().invoke(cli_module.cli, ["rate-limit", "example.com", "--rps", "5", "--window", "2", "-y",
+                                                 "--html", str(html)])
+
+    assert result.exit_code == 0, result.output
+    output = " ".join(result.output.split())
+    assert "Nothing measured" in output and "No rate limiting" not in output
+    assert "You stopped the run before any request of the burst was answered" in output
+    assert "Stopped by you: 0 of 10 requests were sent." in output
+    report = html.read_text(encoding="utf-8")
+    assert "Nothing measured. You stopped the run before any request of the burst was answered." in report
+    assert "No rate limiting" not in report
+
+
+def test_rate_limit_html_report_shows_both_estimates_whole(monkeypatch):
+    from wafmap.report import render_html_report
+
+    def report(summary):
+        return render_html_report({"command": "rate-limit", "target": "https://example.com", "summary": {
+            "statuses": {"200": 8, "429": 5}, "responses_received": 13, "requests_sent": 13, "total_requests": 50,
+            "rps": 10, "window_seconds": 5, "rate_limit_detected": True, "rate_limited_requests": 5,
+            "limited_by": {"HTTP 429": 5}, "limited_from_request": 9, "limited_after_seconds": 0.8,
+            "first_status": 200, "error": None, **summary}})
+
+    # With Retry-After: the limit in large type, then the rate and what it rests on in one sentence.
+    timed = report({"advertised_limits": {"retry-after": {"first": "10", "last": "10"}}})
+    assert '<div class="big">About 9 requests per 10 s</div>' in timed
+    assert (">About 0.9 requests/s, if the limit resets in the 10 s the site&#x27;s Retry-After gives.</div>") in timed
+    assert "requests/s)" not in timed and "(about" not in timed
+    # Without it there is only one thing to say.
+    untimed = report({"advertised_limits": {}})
+    assert ('<div class="big">At least 9 requests in 0.8 s were allowed; the rate can&#x27;t be measured from one '
+            'burst</div>') in untimed

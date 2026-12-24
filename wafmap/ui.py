@@ -18,6 +18,8 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 
 import click
 
+from .body_limit import clean_text
+
 DEFENSE = "blue"
 THROUGH = "red"
 CAUTION = "yellow"
@@ -53,8 +55,9 @@ def clean(text) -> str:
     and no invisible ones. Headers, URLs, DNS names and page text come from the
     target and could carry escape sequences that rewrite the terminal, or marks
     that show the text in another order than it is. Call this on every such value.
+    Half of a surrogate pair, which no terminal or file can take, becomes U+FFFD.
     """
-    return _CONTROL.sub("", " ".join(INVISIBLE.sub("", str(text)).split()))
+    return _CONTROL.sub("", " ".join(INVISIBLE.sub("", clean_text(str(text))).split()))
 
 
 def truncate(text: str, limit: int) -> str:
@@ -160,11 +163,12 @@ def progress(total: int, label: str):
         return
     columns = (TextColumn(INDENT + "{task.description}"),
                BarColumn(bar_width=28, style="dim", complete_style="bold", finished_style="bold"),
-               MofNCompleteColumn(), TextColumn("{task.fields[detail]}", style="dim"))
+               # The detail is a plugin's or a site's name: shown as it is, never read as markup.
+               MofNCompleteColumn(), TextColumn("{task.fields[detail]}", style="dim", markup=False))
     with Progress(*columns, console=console, transient=True) as bar_:
         task = bar_.add_task(label, total=total, detail="")
         yield lambda done, detail="", total=None: bar_.update(
-            task, completed=done, detail=detail, **({"total": total} if total is not None else {}))
+            task, completed=done, detail=clean(detail), **({"total": total} if total is not None else {}))
 
 
 def error(message: str) -> None:

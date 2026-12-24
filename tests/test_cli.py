@@ -577,3 +577,187 @@ def test_discover_sends_to_the_host_when_the_scheme_is_in_capitals(monkeypatch):
     assert result.exit_code == 0, result.output
     assert [url for url, _, _ in seen] == ["https://a.test/x"]
     assert "https://HTTPS" not in result.output
+
+
+# ---- text that can't be printed or written as it is -----------------------------------------------
+
+def _site_with_half_a_surrogate_pair(cli_module, monkeypatch):
+    """run_discovery stub: a site whose header, block page and raw body each hold half a surrogate
+    pair, which a site can cause by naming a character set that decodes to one."""
+    from wafmap.discovery import FetchResult
+
+    def fake(url, session=None, timeout=5, probe=False):
+        headers = {"Server": "edge\ud800one"}
+        waf = {"state": "not_blocked", "detail": "test request returned HTTP 200", "probe_sent": True,
+               "response_of": "test", "status_code": 200,
+               "response": {"url": url, "status_code": 200, "headers": dict(headers),
+                            "body_text": "denied \ud800 here", "body_start": "<p>denied \udfff", "body_chars": 14}}
+        return cli_module.Discovery(target=url, http=FetchResult(url=url, status_code=200, headers=headers,
+                                                                 header_chain=[headers], chain_urls=[url]),
+                                    dns=DnsResult(), evidence={}, waf=waf)
+    monkeypatch.setattr(cli_module, "run_discovery", fake)
+
+
+def test_half_a_surrogate_pair_is_printed_and_saved_as_a_replacement_character(monkeypatch, tmp_path):
+    from wafmap import ui
+
+    assert ui.clean("a\ud800b\udfff") == "a\ufffdb\ufffd"
+    assert ui.clean("whole \U0001f600 pair") == "whole \U0001f600 pair"
+
+    cli_module = _import_cli_module(monkeypatch)
+    _site_with_half_a_surrogate_pair(cli_module, monkeypatch)
+    html, out, sheet = tmp_path / "s.html", tmp_path / "s.json", tmp_path / "s.csv"
+
+    # \udcff is how a byte that isn't UTF-8 arrives when it is typed in the address.
+    result = CliRunner().invoke(cli_module.cli, ["discover", "a.test/p\udcffq", "--probe", "-d", "--html", str(html),
+                                                 "--json", str(out), "--csv", str(sheet)])
+
+    assert result.exception is None and result.exit_code == 0, result.output
+    assert "edge\ufffdone" in result.output and "denied \ufffd here" in result.output
+    assert "a.test/p\ufffdq" in result.output
+    for report in (html, out, sheet):
+        assert "Saved" in result.output and report.stat().st_size > 0
+    assert "edge\ufffdone" in html.read_text(encoding="utf-8")
+    saved = out.read_text(encoding="utf-8")
+    assert "\\ud800" not in saved and "\\udfff" not in saved and "\\udcff" not in saved
+    assert json.loads(saved)["target"] == "https://a.test/p\ufffdq"
+    assert "a.test/p\ufffdq" in sheet.read_text(encoding="utf-8")
+
+
+def test_a_report_that_cannot_be_built_is_an_error_line_and_the_others_are_saved(monkeypatch, tmp_path):
+    cli_module = _import_cli_module(monkeypatch)
+    _list_discovery(cli_module, monkeypatch, [])
+
+    def broken(data, path):
+        raise ValueError("this result can't be drawn")
+
+    monkeypatch.setattr(cli_module, "generate_html_report", broken)
+    html, out, sheet = tmp_path / "a.html", tmp_path / "a.json", tmp_path / "a.csv"
+
+    result = CliRunner().invoke(cli_module.cli, ["discover", "a.test", "--html", str(html), "--json", str(out),
+                                                 "--csv", str(sheet)])
+
+    assert result.exit_code == 1 and "Traceback" not in result.output
+    assert "The HTML report couldn't be saved" in result.output and not html.exists()
+    assert "Saved the JSON report" in result.output and json.loads(out.read_text(encoding="utf-8"))["target"]
+    assert "Saved the CSV report" in result.output and "Cloudflare" in sheet.read_text(encoding="utf-8")
+
+
+def test_a_report_cut_off_while_being_written_is_not_left_behind(monkeypatch, tmp_path):
+    from wafmap import report
+
+    class FullDisk:
+        """A file that takes the start of what is written to it, then has no room left."""
+
+        def __init__(self, fh):
+            self.fh = fh
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.fh.close()
+
+        def write(self, content):
+            self.fh.write(content[:10])
+            raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(report, "open", lambda path, mode: FullDisk(open(path, mode)) if path.endswith(".html")
+                        else open(path, mode), raising=False)
+    cli_module = _import_cli_module(monkeypatch)
+    _list_discovery(cli_module, monkeypatch, [])
+    html, out = tmp_path / "a.html", tmp_path / "a.json"
+
+    result = CliRunner().invoke(cli_module.cli, ["discover", "a.test", "--html", str(html), "--json", str(out)])
+
+    assert result.exit_code == 1 and "Traceback" not in result.output
+    assert "The HTML report couldn't be saved" in result.output and "No space left on device" in result.output
+    assert not html.exists()  # neither empty nor cut off
+    assert "Saved the JSON report" in result.output and json.loads(out.read_text(encoding="utf-8"))["target"]
+
+
+# ---- the list of targets --------------------------------------------------------------------------
+
+def test_discover_list_reads_a_file_that_starts_with_a_byte_order_mark(monkeypatch, tmp_path):
+    cli_module = _import_cli_module(monkeypatch)
+    seen = []
+    _list_discovery(cli_module, monkeypatch, seen)
+    targets = tmp_path / "targets.txt"
+    targets.write_bytes(b"\xef\xbb\xbfhttp://a.test/x\nb.test\n")  # as some editors save UTF-8
+
+    result = CliRunner().invoke(cli_module.cli, ["discover", "-i", str(targets)])
+
+    assert result.exit_code == 0, result.output
+    assert sorted(url for url, _, _ in seen) == ["http://a.test/x", "https://b.test"]
+    assert "Cloudflare" in result.output and "no answer" not in result.output
+
+
+def test_discover_list_refuses_a_very_long_list_and_counts_each_site_once(monkeypatch, tmp_path):
+    cli_module = _import_cli_module(monkeypatch)
+    seen = []
+    _list_discovery(cli_module, monkeypatch, seen)
+    targets = tmp_path / "targets.txt"
+    targets.write_text("".join(f"site{n}.test\n" for n in range(30000)) * 2, encoding="utf-8")
+
+    result = CliRunner().invoke(cli_module.cli, ["discover", "-i", str(targets)])
+
+    assert result.exit_code == 2 and "lists 30000 targets; the limit is 1000" in result.output
+    assert seen == []
+
+
+def test_discover_list_counts_a_site_with_only_another_kind_of_vendor_as_having_one(monkeypatch, tmp_path):
+    from wafmap.discovery import FetchResult
+
+    cli_module = _import_cli_module(monkeypatch)
+
+    def fake(url, session=None, timeout=5, probe=False):
+        evidence = {"Azure Application Gateway": {"type": "load_balancer", "confidence": "confirmed", "items": []}} \
+            if "gateway.test" in url else {}
+        return cli_module.Discovery(target=url, http=FetchResult(url=url, status_code=200, headers={}),
+                                    dns=DnsResult(), evidence=evidence)
+
+    monkeypatch.setattr(cli_module, "run_discovery", fake)
+    targets = tmp_path / "targets.txt"
+    targets.write_text("gateway.test\nbare.test\n", encoding="utf-8")
+
+    result = CliRunner().invoke(cli_module.cli, ["discover", "-i", str(targets)])
+
+    assert result.exit_code == 0, result.output
+    output = " ".join(result.output.split())
+    assert "Azure Application Gateway" in output
+    assert "No vendor seen 1 No answer 0" in output  # bare.test only
+
+
+# ---- names from plugin files ----------------------------------------------------------------------
+
+def test_plugins_list_prints_plugin_names_without_escape_sequences(monkeypatch):
+    """Whatever a loaded plugin's name, version or type holds, the list can't rewrite the terminal."""
+    from wafmap import plugins as plugin_loader
+
+    cli_module = _import_cli_module(monkeypatch)
+    monkeypatch.setattr(cli_module, "load_attack_plugins", lambda: [
+        {"name": "ODD\x1b[2J\x1b]0;title\x07\u202eNAME", "version": "1.0\x1b[2J",
+         "payloads": [{"id": "one", "payload": "<x>"}]}])
+    monkeypatch.setattr(plugin_loader, "load_detection_plugins", lambda: [
+        {"name": "Odd\x1b[2JVendor", "version": "1.0.0", "type": "waf\x1b[2J"}])
+    monkeypatch.setattr(plugin_loader, "load_evasion_plugins", lambda: [
+        {"name": "ODD\x1b[2JTECHNIQUE", "family": "syntax\u202e", "variants": []}])
+
+    result = CliRunner().invoke(cli_module.cli, ["plugins", "list"], color=True)
+
+    assert result.exit_code == 0, result.output
+    assert "ODD[2J]0;titleNAME" in result.output and "1.0[2J" in result.output
+    assert "Odd[2JVendor" in result.output and "waf[2J" in result.output and "ODD[2JTECHNIQUE" in result.output
+    assert "\x1b[2J" not in result.output and "\x1b]0;" not in result.output
+    assert "\x07" not in result.output and "\u202e" not in result.output
+
+
+def test_the_progress_bar_shows_a_name_with_square_brackets_as_it_is(monkeypatch, capsys):
+    from wafmap import ui
+
+    monkeypatch.setenv("FORCE_COLOR", "1")  # draw the bar although this is not a terminal
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    with ui.progress(3, "Sending payloads") as update:
+        update(1, "Bracket[/]Test [bold]name[/bold] \x1b[2J")
+    drawn = capsys.readouterr().err
+    assert "Bracket[/]Test [bold]name[/bold] [2J" in drawn and "\x1b[2J" not in drawn

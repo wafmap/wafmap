@@ -1,5 +1,6 @@
 """WAFMap CLI tool for WAF/CDN detection and testing."""
 import csv
+import io
 import json
 import os
 import sys
@@ -39,14 +40,14 @@ from .rate_limiter import (
     STOP_AFTER_CONSECUTIVE_LIMITED,
     test_rate_limiter,
 )
-from .report import generate_html_report, generate_json_report, now_timestamp
+from .report import generate_html_report, generate_json_report, now_timestamp, save_text
 from . import ui
 from . import scope
 from . import evasion
 from . import tls_fingerprint
 from . import signature_tests as sigtest
 from . import user_agent as wafmap_user_agent
-from .request_options import RequestOptionError, RequestOptions, build as build_request_options
+from .request_options import RequestOptionError, RequestOptions, build as build_request_options, check_user_agent
 
 
 # Constants
@@ -428,8 +429,8 @@ def _check_outputs(**outputs: Optional[str]) -> None:
 def _save_reports(data: dict, html: Optional[str] = None, json: Optional[str] = None,
                   csv_path: Optional[str] = None, csv_rows: Optional[List[dict]] = None) -> None:
     """Write the reports asked for and say where they went. One that can't be written (the disk
-    filled, the folder went away during the run) is an error line, the others are still saved, and
-    the command ends with status 1."""
+    filled, the folder went away during the run, the result holds something its format can't take)
+    is an error line, the others are still saved, and the command ends with status 1."""
     writers = (("HTML", html, lambda: generate_html_report(data, html)),
                ("JSON", json, lambda: generate_json_report(data, json)),
                ("CSV", csv_path, lambda: _write_csv([data] if csv_rows is None else csv_rows, csv_path)))
@@ -440,8 +441,9 @@ def _save_reports(data: dict, html: Optional[str] = None, json: Optional[str] = 
         try:
             write()
             saved.append((kind, path))
-        except OSError as exc:
-            failed.append(f"The {kind} report couldn't be saved to {path} ({exc.strerror or type(exc).__name__}).")
+        except Exception as exc:  # whatever stopped this report must not cost the others
+            why = getattr(exc, "strerror", None) or type(exc).__name__
+            failed.append(f"The {kind} report couldn't be saved to {path} ({why}).")
     if saved or failed:
         click.echo()
     for kind, path in saved:
@@ -507,8 +509,9 @@ def _request_option_flags(func):
     return func
 
 
-def _request_options(headers, cookie, proxy, user_agent_hint: str) -> RequestOptions:
+def _request_options(headers, cookie, proxy, user_agent_hint: str, user_agent: Optional[str] = None) -> RequestOptions:
     try:
+        check_user_agent(user_agent)
         return build_request_options(headers, cookie, proxy, user_agent_hint)
     except RequestOptionError as exc:
         raise click.UsageError(str(exc)) from None
@@ -544,13 +547,14 @@ _CSV_FIELDS = ("target", "final_url", "status_code", "cdn", "waf", "bot_protecti
 def _read_targets(path: str) -> List[str]:
     """Targets from a file (or - for stdin): one per line, blank lines and # comments skipped, duplicates once."""
     try:
-        with click.open_file(path, encoding="utf-8") as stream:
+        with click.open_file(path, encoding="utf-8-sig") as stream:  # -sig: a byte-order mark is not part of line 1
             lines = stream.read().splitlines()
     except OSError as exc:
         raise click.UsageError(f"Can't read {path}: {exc.strerror or exc}.")
     except UnicodeDecodeError:
         raise click.UsageError(f"{path} isn't a UTF-8 text file.")
     targets: List[str] = []
+    seen: Set[str] = set()
     for number, line in enumerate(lines, 1):
         line = line.strip()
         if not line or line.startswith("#"):
@@ -560,7 +564,8 @@ def _read_targets(path: str) -> List[str]:
         url = normalize_url(line)
         if not scope.host(url):  # also an address that can't be parsed, such as http://[::1
             raise click.UsageError(f"Line {number} of {path} has no host name: {ui.truncate(line, 80)!r}.")
-        if url not in targets:
+        if url not in seen:
+            seen.add(url)
             targets.append(url)
     if not targets:
         raise click.UsageError(f"{path} lists no targets.")
@@ -613,11 +618,12 @@ def _csv_row(result: dict) -> dict:
 
 
 def _write_csv(results: List[dict], path: str) -> None:
-    with open(path, "w", encoding="utf-8", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=_CSV_FIELDS)
-        writer.writeheader()
-        for result in results:
-            writer.writerow({k: _csv_cell(v) for k, v in _csv_row(result).items()})
+    text = io.StringIO(newline="")
+    writer = csv.DictWriter(text, fieldnames=_CSV_FIELDS)
+    writer.writeheader()
+    for result in results:
+        writer.writerow({k: _csv_cell(v) for k, v in _csv_row(result).items()})
+    save_text(path, text.getvalue())
 
 
 def _discover_list(targets: List[str], user_agent: str, options: RequestOptions, workers: int,
@@ -654,7 +660,7 @@ def _discover_list(targets: List[str], user_agent: str, options: RequestOptions,
 
     no_answer = [r for r in finished if not r.get("status_code")]
     bare = [r for r in finished if r.get("status_code")
-            and not any((r.get("groups") or {}).get(k) for k in ("cdn", "waf", "bot")) and not r.get("possible")]
+            and not any((r.get("groups") or {}).get(k) for _, k in _LANES) and not r.get("possible")]
     summary = [("Checked", str(len(finished)))]
     for label, key in (("Behind a CDN", "cdn"), ("WAF seen", "waf"), ("Bot protection seen", "bot")):
         summary.append((label, str(sum(1 for r in finished if (r.get("groups") or {}).get(key)))))
@@ -711,7 +717,7 @@ def discover(url: Optional[str], verbose: bool, debug: bool, user_agent: Optiona
     if bool(url) == bool(input_file):
         raise click.UsageError("Give a URL, or a file of targets with -i, not both." if url
                                else "Give a URL to check, or a file of targets with -i.")
-    options = _request_options(headers, cookie, proxy, "Set the User-Agent with -u, not -H.")
+    options = _request_options(headers, cookie, proxy, "Set the User-Agent with -u, not -H.", user_agent)
     _check_outputs(html=html, json=json, csv=csv_path)
     if input_file:
         if probe:
@@ -865,9 +871,10 @@ def _render_test_results(url: str, rows: List[dict], verbose: bool) -> None:
         if row.get("reached_app"):
             result += click.style(", reached app", fg=ui.THROUGH)
         elif row.get("vendor"):
-            result += ui.dim(f", {row['vendor']}")
-        cells = ([row["category"], ui.dim(_cwe_short(row["cwe"]))]
-                 + ([ui.dim(_cve_short(row.get("cve", "")))] if with_cve else [])
+            result += ui.dim(f", {ui.clean(row['vendor'])}")
+        # Category, CWE and CVE come from plugin files (local ones too): cleaned.
+        cells = ([ui.clean(row["category"]), ui.dim(ui.clean(_cwe_short(row["cwe"])))]
+                 + ([ui.dim(ui.clean(_cve_short(row.get("cve", ""))))] if with_cve else [])
                  + [ui.truncate(row.get("payload_raw") or row["payload_display"], 48)])
         if placed:
             cells.append(sigtest.placement_name(row.get("placement", "query")))
@@ -930,6 +937,17 @@ def _evasion_with_progress(url, run, plugins, techniques, session, timeout, dela
         return evasion.run_evasion(url, run, plugins, techniques, session, timeout=timeout, controls=controls,
                                    max_requests=max_requests, delay=delay, on_progress=progress,
                                    on_wait=waiting, on_planned=on_planned, should_stop=should_stop)
+
+
+def _evasion_stopped_before_it_started(url, run, plugins, techniques, session) -> dict:
+    """Evasion's result when Ctrl-C came during the signature run, also while its last payload was
+    out and the run then ended as usual: nothing more is sent. A signature result marked as stopped
+    makes run_evasion() return at once, in the shape every other "not run" has."""
+    reason = "you stopped the run with Ctrl-C before Evasion started"
+    result = evasion.run_evasion(url, {**run, "stopped": reason}, plugins, techniques, session)
+    result["not_run"] = reason
+    result["summary"] = evasion.summarize(result["rows"], result)
+    return result
 
 
 def _count(n: int, word: str) -> str:
@@ -1090,7 +1108,7 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
         if given:
             raise click.UsageError(f"{', '.join(given)} only works with --evasion.")
     evasion_controls = evasion_controls.lower()
-    options = _request_options(headers, cookie, proxy, "Set the User-Agent with -u, not -H.")
+    options = _request_options(headers, cookie, proxy, "Set the User-Agent with -u, not -H.", user_agent)
     _check_outputs(html=html, json=json)
     session = get_session()
     final_user_agent = get_user_agent(user_agent)
@@ -1121,8 +1139,8 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
     if unknown:
         valid = sigtest.plugin_names(sigtest.prepare_plugins(load_attack_plugins() or [])[0])
         raise click.UsageError(
-            f"Unknown attack categor{'y' if len(unknown) == 1 else 'ies'} for --only: {', '.join(unknown)}. "
-            f"Choose from: {', '.join(valid)}."
+            f"Unknown attack categor{'y' if len(unknown) == 1 else 'ies'} for --only: "
+            f"{ui.clean(', '.join(unknown))}. Choose from: {ui.clean(', '.join(valid))}."
         )
     if not plugins:
         ui.error("No matching attack plugins found.")
@@ -1181,7 +1199,9 @@ def signatures(url: str, verbose: bool, user_agent: Optional[str],
                                          on_planned=lambda n: update(sent[0], "", total=n),
                                          should_stop=should_stop)
     evasion_result = None
-    if evasion_on:
+    if evasion_on and should_stop() and not run["stopped"]:
+        evasion_result = _evasion_stopped_before_it_started(url, run, plugins, techniques, session)
+    elif evasion_on:
         evasion_result = _run_evasion(url, run, plugins, techniques, session, timeout, delay, evasion_controls,
                                       max_evasion_requests)
     # Everything below is printed or saved: without the values given for cookies and credential
@@ -1409,6 +1429,10 @@ def _print_rate_limit_result(summary: dict) -> None:
         click.echo(ui.INDENT + click.style("Nothing measured", fg=ui.CAUTION, bold=True))
         ui.paragraph(f"All {received} requests failed or timed out, so rate limiting can't be judged. "
                      "Check the address, or try a longer --timeout.")
+    elif summary.get("stopped_by_user") and not received:
+        click.echo(ui.INDENT + click.style("Nothing measured", fg=ui.CAUTION, bold=True))
+        ui.paragraph("You stopped the run before any request of the burst was answered, so rate limiting "
+                     "can't be judged.")
     elif summary.get("rate_limit_detected"):
         click.echo(ui.INDENT + click.style("Rate limiting detected", fg=ui.DEFENSE, bold=True))
         start = summary.get("limited_from_request")
@@ -1586,22 +1610,25 @@ def plugins_list(plugin_source: str, plugin_dirs: tuple) -> None:
     plugins, warnings = sigtest.prepare_plugins(load_attack_plugins() or [])
     for warning in plugin_loader.load_warnings + warnings:
         ui.warning(warning)
-    rows = [(str(p.get("name", "")), str(p.get("version") or "-"), str(p.get(plugin_loader.SOURCE_KEY, "local")),
-             str(len(p.get("payloads") or []))) for p in plugins]
+    # Names, versions, types and families are the plugin files' own text (local ones too): cleaned.
+    rows = [(ui.clean(p.get("name", "")), ui.clean(p.get("version") or "-"),
+             ui.clean(p.get(plugin_loader.SOURCE_KEY, "local")), str(len(p.get("payloads") or []))) for p in plugins]
     ui.table(["Plugin", "Version", "Source", "Payloads"], rows)
     vendors = plugin_loader.load_detection_plugins()
     for warning in plugin_loader.detection_warnings:
         ui.warning(warning)
     ui.table(["Vendor", "Version", "Source", "Type"],
-             [(str(p.get("name", "")), str(p.get("version") or "-"), str(p.get(plugin_loader.SOURCE_KEY, "bundled")),
-               str(p.get("type") or "other")) for p in vendors])
+             [(ui.clean(p.get("name", "")), ui.clean(p.get("version") or "-"),
+               ui.clean(p.get(plugin_loader.SOURCE_KEY, "bundled")), ui.clean(p.get("type") or "other"))
+              for p in vendors])
     techniques = plugin_loader.load_evasion_plugins()
     for warning in plugin_loader.evasion_warnings:
         ui.warning(warning)
     if techniques:
         ui.table(["Technique", "Version", "Source", "Family", "Variants"],
-                 [(str(p.get("name", "")), str(p.get("version") or "-"), str(p.get(plugin_loader.SOURCE_KEY, "local")),
-                   str(p.get("family")), str(len(p.get("variants") or []))) for p in techniques])
+                 [(ui.clean(p.get("name", "")), ui.clean(p.get("version") or "-"),
+                   ui.clean(p.get(plugin_loader.SOURCE_KEY, "local")), ui.clean(p.get("family")),
+                   str(len(p.get("variants") or []))) for p in techniques])
     last = updates.last_update()
     ui.note(f"Downloaded plugins: {updates.data_dir() / 'plugins'} "
             f"(last updated: {last:%Y-%m-%d})" if last else "No plugins downloaded yet: run `wafmap plugins update`.")

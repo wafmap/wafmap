@@ -171,3 +171,39 @@ def test_ctrl_c_stops_evasion_and_keeps_the_results(run_cli, monkeypatch):
     out = _plain(result.output)
     assert "Stopped by you" in out and "SQL_Injection" in out  # the signature rows are still printed
     assert signal.getsignal(signal.SIGINT) is before
+
+
+def test_ctrl_c_while_the_last_payload_is_out_keeps_evasion_from_sending(run_cli, monkeypatch, tmp_path):
+    """The signature run then ends as usual, with nothing to say it was stopped: Evasion must still
+    not start, and the output says why."""
+    import signal
+
+    run, _, server = run_cli
+    cli_module = run.cli
+    before = signal.getsignal(signal.SIGINT)
+    real = cli_module.sigtest.run_signature_test
+    sent = {}
+
+    def run_then_ctrl_c(*args, **kwargs):
+        result = real(*args, **kwargs)
+        signal.raise_signal(signal.SIGINT)  # the user presses Ctrl-C as the last answer comes in
+        sent["by_signatures"] = len(server.seen)
+        return result
+
+    monkeypatch.setattr(cli_module.sigtest, "run_signature_test", run_then_ctrl_c)
+    out = tmp_path / "r.json"
+
+    result = run("--evasion", "--json", str(out))
+
+    assert result.exit_code == 0, result.output
+    assert len(server.seen) == sent["by_signatures"]  # nothing went out after the signature run
+    shown = " ".join(_plain(result.output).split())
+    assert "Not run: you stopped the run with Ctrl-C before Evasion started" in shown
+    assert "SQL_Injection" in shown and "Aborted" not in shown  # the signature rows are still printed
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert saved["stopped"] is None and len(saved["results"]) == 1  # the signature run itself was complete
+    ev = saved["evasion"]
+    assert list(ev) == list(evasion.export({}, {}))
+    assert ev["not_run"] == ev["summary"]["not_run"] == "you stopped the run with Ctrl-C before Evasion started"
+    assert ev["rows"] == [] and ev["sent_requests"] == 0 and ev["stopped"] is None
+    assert signal.getsignal(signal.SIGINT) is before
