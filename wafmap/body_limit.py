@@ -68,9 +68,8 @@ def body_seconds(timeout) -> Optional[float]:
     return float(timeout)
 
 
-def _codings(response) -> list:
-    """The body's Content-Encoding codings, in the order they were applied."""
-    value = str((getattr(response, "headers", None) or {}).get("Content-Encoding") or "")
+def _codings(value: str) -> list:
+    """The codings a Content-Encoding value names, in the order they were applied."""
     return [c for c in (part.strip().lower() for part in value.split(",")) if c and c != "identity"]
 
 
@@ -125,12 +124,18 @@ def arriving(response, size: int = _CHUNK) -> Iterator[bytes]:
         return
     # Who unpacks the body is settled from the whole list of codings, before anything is read.
     # gzip and deflate layers come off here. One coding of another kind (br, zstd) is left to the
-    # HTTP library. A list with such a coding in it is never left to the HTTP library: its older
-    # versions read a name they don't know as deflate and unpack every layer at once, so a
-    # "gzip, gzip, anything" body would get past the limit. That body is kept as it was sent.
-    codings = _codings(response) if isinstance(raw, urllib3.response.HTTPResponse) else []
+    # HTTP library, and only when the header names nothing else. Any other list is never left to
+    # the HTTP library: its older versions read a name they don't know as deflate and unpack every
+    # layer at once, so a "gzip, gzip, anything" or "br, identity, identity" body would get past
+    # the limit. That body is kept as it was sent.
+    # The list is judged as the HTTP library reads it: from its own copy of the header, where
+    # "identity" and an empty item count as items too (it would read each as deflate).
+    listed = ""
+    if isinstance(raw, urllib3.response.HTTPResponse):
+        listed = str(getattr(raw, "headers", {}).get("content-encoding") or "")
+    codings = _codings(listed)
     here = bool(codings) and all(c in _UNPACKED_HERE for c in codings)
-    kept_as_sent = len(codings) > 1 and not here
+    kept_as_sent = not here and "," in listed
     if len(codings) > MAX_CODINGS:
         response._content_consumed = True
         raw.close()

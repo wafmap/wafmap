@@ -462,6 +462,13 @@ PACKED["/unknownlast"] = ("gzip, gzip, x-custom", zlib.compress(PACKED["/twice"]
 PACKED["/unknownfirst"] = ("x-custom, gzip, gzip", gzip.compress(gzip.compress(zlib.compress(b"\0" * (64 * MEGABYTE), 9), 9), 9))
 PACKED["/withbr"] = ("gzip, br", PACKED["/twice"][1])
 PACKED["/sixmixed"] = (", ".join(["gzip"] * 5 + ["x-custom"]), b"never read")
+# One coding left to the HTTP library, with items after or before it that name nothing: the HTTP
+# library counts those as codings too, and reads each as deflate.
+_THREE_DEFLATES = zlib.compress(zlib.compress(zlib.compress(b"\0" * (64 * MEGABYTE), 9), 9), 9)
+PACKED["/fillers"] = ("br, identity, identity", _THREE_DEFLATES)
+PACKED["/empties"] = ("br, ,", _THREE_DEFLATES)
+PACKED["/fillerfirst"] = ("identity, br", _THREE_DEFLATES)
+PACKED["/gzipfiller"] = ("gzip, identity", gzip.compress(PAGE))
 
 
 @pytest.fixture
@@ -561,6 +568,31 @@ def test_a_body_with_a_coding_wafmap_does_not_unpack_among_several_is_kept_as_se
         tracemalloc.stop()
     assert response.content == PACKED[path][1] and not getattr(response, "wafmap_truncated", False)
     assert peak < 16 * MEGABYTE
+
+
+@pytest.mark.parametrize("path", ["/fillers", "/empties", "/fillerfirst"])
+def test_a_coding_left_to_the_http_library_is_left_only_when_it_stands_alone(packed_site, monkeypatch, path):
+    import urllib3
+    # As if a br decoder were installed (without one, the HTTP library reads "br" as deflate too).
+    known = list(urllib3.response.HTTPResponse.CONTENT_DECODERS) + ["br"]
+    monkeypatch.setattr(urllib3.response.HTTPResponse, "CONTENT_DECODERS", known)
+    session = _session()
+    tracemalloc.start()
+    try:
+        with bounded_bodies(session):
+            response = session.get(packed_site + path, timeout=5)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert response.content == _THREE_DEFLATES and not getattr(response, "wafmap_truncated", False)
+    assert peak < 16 * MEGABYTE
+
+
+def test_a_gzip_body_listed_with_identity_is_still_unpacked(packed_site):
+    session = _session()
+    with bounded_bodies(session):
+        response = session.get(packed_site + "/gzipfiller", timeout=5)
+    assert response.content == PAGE
 
 
 def test_too_many_codings_are_refused_whatever_they_are(packed_site):
