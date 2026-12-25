@@ -9,7 +9,8 @@ its time. bounded_bodies() stops reading at MAX_READ_BYTES, counted after decomp
 small compressed body that unpacks to a huge one is cut as well. A gzip or deflate body is unpacked
 here, a piece at a time, and not by the HTTP library: its older versions unpack a body compressed
 twice all at once, and its newer ones keep reading a compressed body that never unpacks to
-anything without handing back control, so neither limit would hold.
+anything without handing back control, so neither limit would hold. A body compressed more than
+once with a coding that is not unpacked here is kept as it was sent, for the same reason.
 
 A body can also be slow instead of large: a site that sends a byte every few seconds never trips
 the timeout, which only counts the wait for the next byte. So a body is given as long as the
@@ -122,22 +123,28 @@ def arriving(response, size: int = _CHUNK) -> Iterator[bytes]:
     if getattr(response, "_content_consumed", False):
         yield from response.iter_content(size)
         return
-    codings = _codings(response)
-    here = bool(codings) and all(c in _UNPACKED_HERE for c in codings) and isinstance(raw, urllib3.response.HTTPResponse)
-    if not here and not callable(read1):
-        yield from response.iter_content(size)
-        return
-    if here and len(codings) > MAX_CODINGS:
+    # Who unpacks the body is settled from the whole list of codings, before anything is read.
+    # gzip and deflate layers come off here. One coding of another kind (br, zstd) is left to the
+    # HTTP library. A list with such a coding in it is never left to the HTTP library: its older
+    # versions read a name they don't know as deflate and unpack every layer at once, so a
+    # "gzip, gzip, anything" body would get past the limit. That body is kept as it was sent.
+    codings = _codings(response) if isinstance(raw, urllib3.response.HTTPResponse) else []
+    here = bool(codings) and all(c in _UNPACKED_HERE for c in codings)
+    kept_as_sent = len(codings) > 1 and not here
+    if len(codings) > MAX_CODINGS:
         response._content_consumed = True
         raw.close()
         raise requests.exceptions.ContentDecodingError(f"the body is compressed {len(codings)} times over")
+    if not here and not kept_as_sent and not callable(read1):
+        yield from response.iter_content(size)
+        return
     state = {"ended": False}
 
     def as_sent() -> Iterator[bytes]:
         """The body's bytes as the site sent them, or unpacked by the HTTP library."""
         while True:
             if callable(read1):
-                piece = read1(size, decode_content=not here)
+                piece = read1(size, decode_content=not here and not kept_as_sent)
             else:  # an HTTP library without read1: full pieces, so only the size limit applies
                 piece = raw.read(size, decode_content=False)
             if not piece:

@@ -456,6 +456,12 @@ PACKED = {
     "/sixtimes": (", ".join(["gzip"] * 6), b"never read"),
     "/notgzip": ("gzip", b"not gzip at all"),
 }
+# The same 64 MB, with one more layer under a name that is no coding: an HTTP library that reads
+# an unknown name as deflate would unpack all three layers at once.
+PACKED["/unknownlast"] = ("gzip, gzip, x-custom", zlib.compress(PACKED["/twice"][1], 9))
+PACKED["/unknownfirst"] = ("x-custom, gzip, gzip", gzip.compress(gzip.compress(zlib.compress(b"\0" * (64 * MEGABYTE), 9), 9), 9))
+PACKED["/withbr"] = ("gzip, br", PACKED["/twice"][1])
+PACKED["/sixmixed"] = (", ".join(["gzip"] * 5 + ["x-custom"]), b"never read")
 
 
 @pytest.fixture
@@ -540,6 +546,36 @@ def test_a_body_compressed_too_many_times_over_is_not_read(packed_site):
     session = _session()
     with bounded_bodies(session), pytest.raises(requests.exceptions.ContentDecodingError):
         session.get(packed_site + "/sixtimes", timeout=5)
+
+
+@pytest.mark.parametrize("path", ["/unknownlast", "/unknownfirst", "/withbr"])
+def test_a_body_with_a_coding_wafmap_does_not_unpack_among_several_is_kept_as_sent(packed_site, path):
+    # Never handed to the HTTP library, whose older versions would unpack every layer at once.
+    session = _session()
+    tracemalloc.start()
+    try:
+        with bounded_bodies(session):
+            response = session.get(packed_site + path, timeout=5)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert response.content == PACKED[path][1] and not getattr(response, "wafmap_truncated", False)
+    assert peak < 16 * MEGABYTE
+
+
+def test_too_many_codings_are_refused_whatever_they_are(packed_site):
+    session = _session()
+    with bounded_bodies(session), pytest.raises(requests.exceptions.ContentDecodingError):
+        session.get(packed_site + "/sixmixed", timeout=5)
+
+
+def test_one_coding_wafmap_does_not_unpack_is_left_to_the_http_library(packed_site, monkeypatch):
+    # A name that is no coding, alone: the body comes back as it was sent, as it always did.
+    monkeypatch.setitem(PACKED, "/alone", ("x-custom", PAGE))
+    session = _session()
+    with bounded_bodies(session):
+        response = session.get(packed_site + "/alone", timeout=5)
+    assert response.content == PAGE
 
 
 def test_a_body_that_is_not_the_gzip_it_says_it_is_fails_as_before(packed_site):
