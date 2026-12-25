@@ -515,6 +515,10 @@ def _preparable(url: str) -> bool:
     one with a port out of range or a scheme it has no connection for."""
     if not url or not sendable(url):
         return False
+    # A host name with a space or another character no host has: newer versions of the HTTP client
+    # refuse it when the request is prepared, older ones only when it is sent.
+    if re.search(r'[\x00-\x20\x7f<>"\\^`{|}]', urlparse(url).hostname or ""):
+        return False
     try:
         prepared = requests.Request("GET", url).prepare()
     except (requests.RequestException, ValueError):

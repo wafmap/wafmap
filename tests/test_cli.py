@@ -755,7 +755,9 @@ def test_plugins_list_prints_plugin_names_without_escape_sequences(monkeypatch):
 def test_the_progress_bar_shows_a_name_with_square_brackets_as_it_is(monkeypatch, capsys):
     from wafmap import ui
 
-    monkeypatch.setenv("FORCE_COLOR", "1")  # draw the bar although this is not a terminal
+    # Draw the bar although this is not a terminal (FORCE_COLOR alone does it only in newer rich).
+    monkeypatch.setattr("rich.console.Console.is_terminal", property(lambda self: True))
+    monkeypatch.setenv("FORCE_COLOR", "1")
     monkeypatch.delenv("NO_COLOR", raising=False)
     with ui.progress(3, "Sending payloads") as update:
         update(1, "Bracket[/]Test [bold]name[/bold] \x1b[2J")
